@@ -132,7 +132,7 @@ CommitMessage::fromString(const std::string& str)
         msg.mimeType = value.get(CommitKey::MIME_TYPE, "").asString();
         msg.parent = value.get(CommitKey::PARENT, "").asString();
     } catch (const std::exception& e) {
-        JAMI_ERROR("Exception while parsing commit message '{}': {}", str, e.what());
+        JAMI_ERROR("Exception while parsing commit message");
         return std::nullopt;
     }
     return msg;
