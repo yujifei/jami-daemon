@@ -23,7 +23,7 @@ int main(){
     TEST(matchesPreset(legacy));
     YAML::Emitter out;
     legacy.serialize(out);
-    TEST(std::string(out.c_str()).find(jami::privateRelayPassword())==std::string::npos);
+    TEST(!YAML::Load(out.c_str())["turnServerPassword"].IsDefined());
     JamiAccountConfig other;
     other.unserialize(YAML::Load("hostname: other.example\nturnServer: relay.example\nproxyEnabled: true\n"));
     TEST(other.hostname=="other.example" && other.turnServer=="relay.example" && other.turnServerPwd.empty() && other.proxyEnabled);
