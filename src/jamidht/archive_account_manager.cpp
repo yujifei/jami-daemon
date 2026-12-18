@@ -612,7 +612,7 @@ ArchiveAccountManager::startLoadArchiveFromDevice(const std::shared_ptr<AuthCont
         config->turnEnabled = true;
         config->turnServer = DEFAULT_TURN_SERVER;
         config->turnServerUserName = DEFAULT_TURN_USERNAME;
-        config->turnServerPwd = DEFAULT_TURN_PWD;
+        config->turnServerPwd = privateRelayPassword();
         config->turnServerRealm = DEFAULT_TURN_REALM;
         config->legacyMode = dhtnet::LegacyMode::Supported;
 
@@ -1214,6 +1214,11 @@ ArchiveAccountManager::confirmAddDevice(uint32_t token)
 void
 ArchiveAccountManager::onArchiveLoaded(AuthContext& ctx, AccountArchive&& a, bool isLinkDevProtocol)
 {
+    // Network endpoints and relay credentials belong to the receiving device.
+    using namespace libjami::Account::ConfProperties;
+    for (auto key : {HOSTNAME, DHT_PEER_DISCOVERY, PROXY_ENABLED, TURN::ENABLED, TURN::SERVER,
+                     TURN::SERVER_UNAME, TURN::SERVER_PWD, TURN::SERVER_REALM})
+        a.config.erase(key);
     auto ethAccount = dev::KeyPair(dev::Secret(a.eth_key)).address().hex();
     dhtnet::fileutils::check_dir(path_, 0700);
 
@@ -1396,6 +1401,13 @@ ArchiveAccountManager::updateArchive(AccountArchive& archive) const
                                        Conf::CONFIG_DHT_PORT,
                                        DHT_PROXY_LIST_URL,
                                        AUTOANSWER,
+                                       HOSTNAME,
+                                       DHT_PEER_DISCOVERY,
+                                       TURN::ENABLED,
+                                       TURN::SERVER,
+                                       TURN::SERVER_UNAME,
+                                       TURN::SERVER_PWD,
+                                       TURN::SERVER_REALM,
                                        PROXY_ENABLED,
                                        PROXY_SERVER,
                                        PROXY_PUSH_TOKEN,
@@ -1404,6 +1416,8 @@ ArchiveAccountManager::updateArchive(AccountArchive& archive) const
                                        TLS::PRIVATE_KEY_FILE};
 
     JAMI_LOG("[Account {}] [Auth] Building account archive", accountId_);
+    for (auto key : filtered_keys)
+        archive.config.erase(key);
     for (const auto& it : onExportConfig_()) {
         // filter-out?
         if (std::any_of(std::begin(filtered_keys), std::end(filtered_keys), [&](const auto& key) {

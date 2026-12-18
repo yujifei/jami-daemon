@@ -31,13 +31,39 @@ const char* const TLS_PASSWORD_KEY = "password";
 const char* const PRIVATE_KEY_KEY = "privateKey";
 } // namespace Conf
 
+const char*
+privateRelayPassword() noexcept
+{
+#if __has_include("lanqiao_local.h")
+    return
+#include "private_relay.inc"
+    ;
+#else
+    return "ring";
+#endif
+}
+
 static const JamiAccountConfig DEFAULT_CONFIG {};
+
+// Keep the bundled credential off any relay selected later by the user.
+static void
+isolateRelayCredential(JamiAccountConfig& c)
+{
+    if (c.turnServer != DEFAULT_TURN_SERVER && c.turnServerPwd == privateRelayPassword()) {
+        c.turnServerPwd.clear();
+        if (c.turnServerUserName == DEFAULT_TURN_USERNAME)
+            c.turnServerUserName.clear();
+        if (c.turnServerRealm == DEFAULT_TURN_REALM)
+            c.turnServerRealm.clear();
+    }
+}
 
 void
 JamiAccountConfig::serialize(YAML::Emitter& out) const
 {
     out << YAML::BeginMap;
     SipAccountBaseConfig::serializeDiff(out, DEFAULT_CONFIG);
+    out << YAML::Key << "localNetworkPreset" << YAML::Value << true;
     SERIALIZE_CONFIG(Conf::DHT_PORT_KEY, dhtPort);
     SERIALIZE_CONFIG(libjami::Account::ConfProperties::DHT::PUBLIC_IN_CALLS, allowPublicIncoming);
     SERIALIZE_CONFIG(Conf::DHT_ALLOW_PEERS_FROM_HISTORY, allowPeersFromHistory);
@@ -130,6 +156,23 @@ JamiAccountConfig::unserialize(const YAML::Node& node)
     // are present (migration from configs that stored both).
     parseValueOptional(node, Conf::DHT_PUBLIC_IN_CALLS, allowPublicIncoming);
     parseValueOptional(node, libjami::Account::ConfProperties::DHT::PUBLIC_IN_CALLS, allowPublicIncoming);
+    bool presetApplied = false;
+    parseValueOptional(node, "localNetworkPreset", presetApplied);
+    if (!presetApplied && managerUri.empty()) {
+        if (hostname.empty() || hostname == "bootstrap.jami.net" || hostname == DHT_DEFAULT_BOOTSTRAP) {
+            hostname = DHT_DEFAULT_BOOTSTRAP;
+            proxyEnabled = false;
+            dhtPeerDiscovery = true;
+        }
+        if (turnServer.empty() || turnServer == "turn.jami.net" || turnServer == DEFAULT_TURN_SERVER) {
+            turnServer = DEFAULT_TURN_SERVER;
+            turnEnabled = true;
+            turnServerUserName = DEFAULT_TURN_USERNAME;
+            turnServerPwd = privateRelayPassword();
+            turnServerRealm = DEFAULT_TURN_REALM;
+        }
+    }
+    isolateRelayCredential(*this);
 }
 
 std::map<std::string, std::string>
@@ -174,6 +217,7 @@ void
 JamiAccountConfig::fromMap(const std::map<std::string, std::string>& details)
 {
     SipAccountBaseConfig::fromMap(details);
+    isolateRelayCredential(*this);
     // TLS
     parsePath(details, Conf::CONFIG_TLS_CA_LIST_FILE, tlsCaListFile, path);
     parsePath(details, Conf::CONFIG_TLS_CERTIFICATE_FILE, tlsCertificateFile, path);

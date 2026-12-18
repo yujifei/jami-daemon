@@ -19,11 +19,15 @@
 
 namespace jami {
 constexpr static std::string_view ACCOUNT_TYPE_JAMI = "RING";
+#if __has_include("lanqiao_local.h")
+#include "lanqiao_local.h"
+#else
 constexpr static const char* const DHT_DEFAULT_BOOTSTRAP = "bootstrap.jami.net";
 constexpr static const char* DEFAULT_TURN_SERVER = "turn.jami.net";
 constexpr static const char* DEFAULT_TURN_USERNAME = "ring";
-constexpr static const char* DEFAULT_TURN_PWD = "ring";
 constexpr static const char* DEFAULT_TURN_REALM = "ring";
+#endif
+const char* privateRelayPassword() noexcept;
 
 struct JamiAccountConfig : public SipAccountBaseConfig
 {
@@ -34,7 +38,7 @@ struct JamiAccountConfig : public SipAccountBaseConfig
         hostname = DHT_DEFAULT_BOOTSTRAP;
         turnServer = DEFAULT_TURN_SERVER;
         turnServerUserName = DEFAULT_TURN_USERNAME;
-        turnServerPwd = DEFAULT_TURN_PWD;
+        turnServerPwd = privateRelayPassword();
         turnServerRealm = DEFAULT_TURN_REALM;
         turnEnabled = true;
         upnpEnabled = true;
@@ -46,7 +50,7 @@ struct JamiAccountConfig : public SipAccountBaseConfig
 
     std::string deviceName {};
     uint16_t dhtPort {0};
-    bool dhtPeerDiscovery {false};
+    bool dhtPeerDiscovery {true};
     bool accountPeerDiscovery {false};
     bool accountPublish {false};
     std::string bootstrapListUrl {"https://config.jami.net/bootstrapList"};

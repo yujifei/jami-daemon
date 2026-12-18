@@ -151,3 +151,7 @@ compile_commands.json
 CMakeCache.txt
 Testing
 CMakeFiles
+
+# Local-only LanQiao configuration
+/src/jamidht/lanqiao_local.h
+/src/jamidht/private_relay.inc
