@@ -49,7 +49,13 @@ namespace jami {
 constexpr const char* const QUERY_NAME {"/name/"};
 constexpr const char* const QUERY_ADDR {"/addr/"};
 constexpr auto CACHE_DIRECTORY {"namecache"sv};
+#if __has_include("lanqiao_directory.h")
+#include "lanqiao_directory.h"
+constexpr const char DEFAULT_SERVER_HOST[] = LANQIAO_DIRECTORY_URL;
+static_assert(std::string_view(DEFAULT_SERVER_HOST).substr(0, 8) == "https://");
+#else
 constexpr const char DEFAULT_SERVER_HOST[] = "https://ns.jami.net";
+#endif
 
 constexpr std::string_view HEX_PREFIX = "0x"sv;
 constexpr std::chrono::seconds SAVE_INTERVAL {5};
@@ -85,6 +91,12 @@ NameDirectory::instance()
 void
 NameDirectory::lookupUri(std::string_view uri, const std::string& default_server, LookupCallback cb)
 {
+#ifdef LANQIAO_DIRECTORY_URL
+    if (uri.find('@') != std::string_view::npos) {
+        cb("", "", Response::invalidResponse);
+        return;
+    }
+#endif
     const std::string& default_ns = default_server.empty() ? DEFAULT_SERVER_HOST : default_server;
     std::svmatch pieces_match;
     if (std::regex_match(uri, pieces_match, URI_VALIDATOR)) {
@@ -161,7 +173,13 @@ canonicalName(const std::string& url)
 NameDirectory&
 NameDirectory::instance(const std::string& serverUrl, std::shared_ptr<dht::Logger> l)
 {
-    const std::string& s = serverUrl.empty() ? DEFAULT_SERVER_HOST : canonicalName(serverUrl);
+#ifdef LANQIAO_DIRECTORY_URL
+    // Keep imported account settings and explicit domains out of the private namespace.
+    (void) serverUrl;
+    const std::string s = DEFAULT_SERVER_HOST;
+#else
+    const std::string s = serverUrl.empty() ? DEFAULT_SERVER_HOST : canonicalName(serverUrl);
+#endif
     static std::mutex instanceMtx {};
 
     std::lock_guard lock(instanceMtx);
@@ -178,6 +196,11 @@ NameDirectory::instance(const std::string& serverUrl, std::shared_ptr<dht::Logge
 void
 NameDirectory::setHeaderFields(Request& request)
 {
+#ifdef LANQIAO_DIRECTORY_URL
+    if (serverUrl_ == DEFAULT_SERVER_HOST)
+        request.set_header_field(restinio::http_field_t::authorization,
+                                 "Bearer " LANQIAO_DIRECTORY_TOKEN);
+#endif
     request.set_header_field(restinio::http_field_t::user_agent,
                              fmt::format("Jami ({}/{})", jami::platform(), jami::arch()));
     request.set_header_field(restinio::http_field_t::accept, "*/*");
@@ -200,7 +223,7 @@ NameDirectory::lookupAddress(const std::string& addr, LookupCallback cb)
         request->add_on_done_callback([this, res, cb, addr](const dht::http::Response& response) {
             if (response.status_code == 0)
                 dropResolver(res);
-            if (response.status_code > 400 && response.status_code < 500) {
+            if (response.status_code == 404) {
                 auto cacheResult = nameCache(addr);
                 if (not cacheResult.first.empty())
                     cb(cacheResult.first, cacheResult.second, Response::found);
@@ -279,7 +302,7 @@ NameDirectory::lookupName(const std::string& name, LookupCallback cb)
         request->add_on_done_callback([this, res, name, cb](const dht::http::Response& response) {
             if (response.status_code == 0)
                 dropResolver(res);
-            if (response.status_code > 400 && response.status_code < 500)
+            if (response.status_code == 404)
                 cb("", "", Response::notFound);
             else if (response.status_code == 400)
                 cb("", "", Response::invalidResponse);
@@ -398,7 +421,7 @@ NameDirectory::registerName(const std::string& addr,
                 dropResolver(res);
             {
                 std::lock_guard l(cacheLock_);
-                pendingRegistrations_.erase(name);
+                pendingRegistrations_.erase(addr);
             }
             if (response.status_code == 400) {
                 cb(RegistrationResponse::incompleteRequest, name);
@@ -413,8 +436,7 @@ NameDirectory::registerName(const std::string& addr,
                 cb(RegistrationResponse::alreadyTaken, name);
                 JAMI_ERROR("RegistrationResponse::alreadyTaken");
             } else if (response.status_code > 400 && response.status_code < 500) {
-                cb(RegistrationResponse::alreadyTaken, name);
-                JAMI_ERROR("RegistrationResponse::alreadyTaken");
+                cb(RegistrationResponse::error, name);
             } else if (response.status_code < 200 || response.status_code > 299) {
                 cb(RegistrationResponse::error, name);
                 JAMI_ERROR("RegistrationResponse::error");
@@ -451,7 +473,7 @@ NameDirectory::registerName(const std::string& addr,
         cb(RegistrationResponse::error, name);
         {
             std::lock_guard l(cacheLock_);
-            pendingRegistrations_.erase(name);
+            pendingRegistrations_.erase(addr);
         }
         std::lock_guard lk(requestsMtx_);
         if (request)
