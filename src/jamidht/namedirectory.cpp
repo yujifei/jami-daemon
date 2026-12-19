@@ -207,6 +207,20 @@ NameDirectory::setHeaderFields(Request& request)
     request.set_header_field(restinio::http_field_t::content_type, "application/json");
 }
 
+// A reverse proxy can also return 404. Only a directory miss means "available".
+static bool
+validNotFound(const dht::http::Response& response)
+{
+#ifdef LANQIAO_DIRECTORY_URL
+    Json::Value doc;
+    return json::parse(response.body, doc) && doc.isObject() && doc["error"].isString()
+           && doc["error"].asString() == "Not found";
+#else
+    (void) response;
+    return true;
+#endif
+}
+
 void
 NameDirectory::lookupAddress(const std::string& addr, LookupCallback cb)
 {
@@ -223,7 +237,7 @@ NameDirectory::lookupAddress(const std::string& addr, LookupCallback cb)
         request->add_on_done_callback([this, res, cb, addr](const dht::http::Response& response) {
             if (response.status_code == 0)
                 dropResolver(res);
-            if (response.status_code == 404) {
+            if (response.status_code == 404 && validNotFound(response)) {
                 auto cacheResult = nameCache(addr);
                 if (not cacheResult.first.empty())
                     cb(cacheResult.first, cacheResult.second, Response::found);
@@ -302,7 +316,7 @@ NameDirectory::lookupName(const std::string& name, LookupCallback cb)
         request->add_on_done_callback([this, res, name, cb](const dht::http::Response& response) {
             if (response.status_code == 0)
                 dropResolver(res);
-            if (response.status_code == 404)
+            if (response.status_code == 404 && validNotFound(response))
                 cb("", "", Response::notFound);
             else if (response.status_code == 400)
                 cb("", "", Response::invalidResponse);
@@ -323,6 +337,12 @@ NameDirectory::lookupName(const std::string& name, LookupCallback cb)
 
                     if (starts_with(addr, HEX_PREFIX))
                         addr = addr.substr(HEX_PREFIX.size());
+#ifdef LANQIAO_DIRECTORY_URL
+                    if (addr.empty() || nameResult.empty() || publickey.empty() || signature.empty()) {
+                        cb("", "", Response::error);
+                        return;
+                    }
+#endif
                     if (addr.empty()) {
                         cb("", "", Response::notFound);
                         return;

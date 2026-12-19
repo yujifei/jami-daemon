@@ -1808,7 +1808,11 @@ std::vector<std::string>
 JamiAccount::loadBootstrap() const
 {
     std::vector<std::string> bootstrap;
+#ifdef LANQIAO_NETWORK_ID
+    std::string_view stream(DHT_DEFAULT_BOOTSTRAP), node_addr;
+#else
     std::string_view stream(config().hostname), node_addr;
+#endif
     while (jami::getline(stream, node_addr, ';'))
         bootstrap.emplace_back(node_addr);
     for (const auto& b : bootstrap)
@@ -2111,9 +2115,16 @@ dht::DhtRunner::Config
 JamiAccount::initDhtConfig(const JamiAccountConfig& conf)
 {
     dht::DhtRunner::Config config {};
-    config.dht_config.node_config.network = 0;
     config.dht_config.node_config.maintain_storage = false;
+#ifdef LANQIAO_NETWORK_ID
+    static_assert(LANQIAO_NETWORK_ID != 0);
+    config.dht_config.node_config.network = LANQIAO_NETWORK_ID;
+    config.dht_config.node_config.persist_path =
+        (cachePath_ / ("dhtstate-" + std::to_string(LANQIAO_NETWORK_ID))).string();
+#else
+    config.dht_config.node_config.network = 0;
     config.dht_config.node_config.persist_path = (cachePath_ / "dhtstate").string();
+#endif
     config.dht_config.id = id_;
     config.dht_config.cert_cache_all = true;
     config.push_node_id = getAccountID();
