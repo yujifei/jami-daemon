@@ -15,6 +15,9 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #pragma once
+#if __has_include("lanqiao_directory.h")
+#include "lanqiao_directory.h"
+#endif
 #include "sip/sipaccountbase_config.h"
 
 namespace jami {
@@ -53,12 +56,20 @@ struct JamiAccountConfig : public SipAccountBaseConfig
     bool dhtPeerDiscovery {true};
     bool accountPeerDiscovery {false};
     bool accountPublish {false};
+#ifdef LANQIAO_NETWORK_ID
+    std::string bootstrapListUrl {};
+    bool proxyEnabled {false};
+    bool proxyListEnabled {false};
+    std::string proxyServer {};
+    std::string proxyListUrl {};
+#else
     std::string bootstrapListUrl {"https://config.jami.net/bootstrapList"};
 
     bool proxyEnabled {false};
     bool proxyListEnabled {true};
     std::string proxyServer {"dhtproxy.jami.net:[80-95]"};
     std::string proxyListUrl {"https://config.jami.net/proxyList"};
+#endif
 
     bool dhtProxyServerEnabled {false};
     uint16_t dhtProxyServerPort {42443};

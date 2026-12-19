@@ -102,6 +102,27 @@ JamiAccountConfig::serialize(YAML::Emitter& out) const
     out << YAML::EndMap;
 }
 
+#ifdef LANQIAO_NETWORK_ID
+// Apply after both disk migration and UI edits. An old profile must never
+// introduce public bootstrap nodes, proxy lists or an alternative relay.
+static void
+enforcePrivateNetwork(JamiAccountConfig& c)
+{
+    c.hostname = DHT_DEFAULT_BOOTSTRAP;
+    c.turnEnabled = true;
+    c.turnServer = DEFAULT_TURN_SERVER;
+    c.turnServerUserName = DEFAULT_TURN_USERNAME;
+    c.turnServerPwd = privateRelayPassword();
+    c.turnServerRealm = DEFAULT_TURN_REALM;
+    c.dhtPeerDiscovery = true;
+    c.proxyEnabled = c.proxyListEnabled = c.dhtProxyServerEnabled = false;
+    c.proxyServer.clear();
+    c.proxyListUrl.clear();
+    c.bootstrapListUrl.clear();
+    c.nameServer.clear();
+}
+#endif
+
 void
 JamiAccountConfig::unserialize(const YAML::Node& node)
 {
@@ -156,6 +177,9 @@ JamiAccountConfig::unserialize(const YAML::Node& node)
     // are present (migration from configs that stored both).
     parseValueOptional(node, Conf::DHT_PUBLIC_IN_CALLS, allowPublicIncoming);
     parseValueOptional(node, libjami::Account::ConfProperties::DHT::PUBLIC_IN_CALLS, allowPublicIncoming);
+#ifdef LANQIAO_NETWORK_ID
+    enforcePrivateNetwork(*this);
+#else
     bool presetApplied = false;
     parseValueOptional(node, "localNetworkPreset", presetApplied);
     if (!presetApplied && managerUri.empty()) {
@@ -173,6 +197,7 @@ JamiAccountConfig::unserialize(const YAML::Node& node)
         }
     }
     isolateRelayCredential(*this);
+#endif
 }
 
 std::map<std::string, std::string>
@@ -264,6 +289,9 @@ JamiAccountConfig::fromMap(const std::map<std::string, std::string>& details)
     }
 
     parseString(details, libjami::Account::ConfProperties::Nameserver::URI, nameServer);
+#ifdef LANQIAO_NETWORK_ID
+    enforcePrivateNetwork(*this);
+#endif
 }
 
 } // namespace jami
