@@ -3162,7 +3162,12 @@ Conversation::infos() const
     auto infos = pimpl_->repository_->infos();
     // A self thread can be created independently by two offline devices.
     // Its root timestamp is shared, unlike the local time of joining.
-    if (mode() == ConversationMode::ONE_TO_ONE && getInitialMembers().size() == 1) {
+    infos.erase("selfRootTime");
+    infos.erase("selfHasHistory");
+    const auto account = pimpl_->account_.lock();
+    if (account && mode() == ConversationMode::ONE_TO_ONE
+        && getInitialMembers() == std::vector<std::string> {account->getUsername()}
+        && memberUris("", {}) == std::set<std::string> {account->getUsername()}) {
         const auto root = id();
         if (const auto first = getCommit(root)) {
             infos["selfRootTime"] = std::to_string(first->timestamp);
