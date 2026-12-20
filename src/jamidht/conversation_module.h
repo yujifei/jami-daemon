@@ -596,6 +596,9 @@ public:
      * @param convId
      */
     std::shared_ptr<Conversation> getConversation(const std::string& convId);
+    // Resolve an existing message in another verified personal thread only.
+    std::string personalSource(const std::string& id, const std::string& messageId);
+    bool hasPersonalThread() const;
     /**
      * Return current git socket used for a conversation
      * @param deviceId          Related device

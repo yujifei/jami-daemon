@@ -241,6 +241,17 @@ struct SyncedConversation
     }
 };
 
+namespace {
+bool
+personalThread(Conversation& chat, const std::string& self)
+{
+    if (self.empty() || chat.isRemoving() || chat.mode() != ConversationMode::ONE_TO_ONE || !chat.isMember(self))
+        return false;
+    const auto initial = chat.getInitialMembers();
+    return initial.size() == 1 && initial.front() == self && chat.memberUris("", {}) == std::set<std::string> {self};
+}
+} // namespace
+
 class ConversationModule::Impl : public std::enable_shared_from_this<Impl>
 {
 public:
@@ -2806,7 +2817,12 @@ ConversationModule::sendMessage(const std::string& conversationId,
                                 OnCommitCb&& onCommit,
                                 OnDoneCb&& cb)
 {
-    pimpl_->sendMessage(conversationId, std::move(message), replyTo, announce, std::move(onCommit), std::move(cb));
+    pimpl_->sendMessage(personalSource(conversationId, replyTo),
+                        std::move(message),
+                        replyTo,
+                        announce,
+                        std::move(onCommit),
+                        std::move(cb));
 }
 
 void
@@ -2821,7 +2837,7 @@ ConversationModule::editMessage(const std::string& conversationId,
                                 const std::string& newBody,
                                 const std::string& editedId)
 {
-    pimpl_->editMessage(conversationId, newBody, editedId);
+    pimpl_->editMessage(personalSource(conversationId, editedId), newBody, editedId);
 }
 
 void
@@ -2830,7 +2846,7 @@ ConversationModule::reactToMessage(const std::string& conversationId,
                                    const std::string& reactToId)
 {
     auto message = CommitMessage::reaction(newBody, reactToId);
-    pimpl_->createCommit(conversationId, std::move(message));
+    pimpl_->createCommit(personalSource(conversationId, reactToId), std::move(message));
 }
 
 void
@@ -2876,6 +2892,30 @@ ConversationModule::clearCache(const std::string& conversationId)
             conv->conversation->clearCache();
         }
     }
+}
+
+bool
+ConversationModule::hasPersonalThread() const
+{
+    for (const auto& chat : pimpl_->getConversations())
+        if (personalThread(*chat, pimpl_->username_))
+            return true;
+    return false;
+}
+
+std::string
+ConversationModule::personalSource(const std::string& id, const std::string& messageId)
+{
+    if (!isConversationId(messageId))
+        return id;
+    auto target = getConversation(id);
+    if (!target || target->mode() != ConversationMode::ONE_TO_ONE || target->hasCommit(messageId)
+        || !personalThread(*target, pimpl_->username_))
+        return id;
+    for (const auto& chat : pimpl_->getConversations())
+        if (chat != target && personalThread(*chat, pimpl_->username_) && chat->hasCommit(messageId))
+            return chat->id();
+    return id;
 }
 
 uint32_t
@@ -2963,7 +3003,7 @@ std::optional<bool>
 ConversationModule::fileTransferInfo(
     const std::string& conversationId, const std::string& fileId, std::string& path, int64_t& total, int64_t& progress)
 {
-    auto conv = pimpl_->getConversation(conversationId);
+    auto conv = pimpl_->getConversation(personalSource(conversationId, fileId.substr(0, fileId.find('_'))));
     if (!conv)
         return false;
     std::shared_ptr<TransferManager> transferManager;
@@ -3023,7 +3063,7 @@ ConversationModule::downloadFile(const std::string& conversationId,
                                  const std::string& fileId,
                                  const std::string& path)
 {
-    if (auto conv = pimpl_->getConversation(conversationId)) {
+    if (auto conv = pimpl_->getConversation(personalSource(conversationId, interactionId))) {
         std::lock_guard lk(conv->mtx);
         if (conv->conversation)
             return conv->conversation->downloadFile(interactionId, fileId, path, "", "");
@@ -3170,8 +3210,17 @@ ConversationModule::onSyncData(const SyncMsg& msg, const std::string& peerId, co
         if (auto conversation = getConversation(replacement))
             toLink.emplace_back(std::move(conversation));
     }
-    for (const auto& conversation : toLink)
+    for (const auto& conversation : toLink) {
         pimpl_->linkReplacementConversation(*conversation);
+        if (peerId == pimpl_->username_ && !deviceId.empty() && deviceId != pimpl_->deviceId_
+            && msg.c.count(conversation->id()) && personalThread(*conversation, peerId)) {
+            const auto id = conversation->id();
+            dht::ThreadPool::io().run([w = pimpl_->weak(), peerId, deviceId, id] {
+                if (auto impl = w.lock())
+                    impl->fetchNewCommits(peerId, deviceId, id);
+            });
+        }
+    }
 
     for (const auto& cid : toClone) {
         auto members = getConversationMembers(cid);

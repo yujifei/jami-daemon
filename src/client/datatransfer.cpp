@@ -36,7 +36,8 @@ sendFile(const std::string& accountId,
          const std::string& replyTo) noexcept
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId)) {
-        acc->sendFile(conversationId, path, displayName, replyTo);
+        auto* cm = acc->convModule(true);
+        acc->sendFile(cm ? cm->personalSource(conversationId, replyTo) : conversationId, path, displayName, replyTo);
     }
 }
 
@@ -57,7 +58,10 @@ DataTransferError
 cancelDataTransfer(const std::string& accountId, const std::string& conversationId, const std::string& fileId) noexcept
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId)) {
-        if (auto dt = acc->dataTransfer(conversationId))
+        auto* cm = acc->convModule(true);
+        const auto source = cm ? cm->personalSource(conversationId, fileId.substr(0, fileId.find('_')))
+                               : conversationId;
+        if (auto dt = acc->dataTransfer(source))
             return dt->cancel(fileId) ? libjami::DataTransferError::success
                                       : libjami::DataTransferError::invalid_argument;
     }

@@ -2347,7 +2347,10 @@ JamiAccount::onAccountDeviceFound(const std::shared_ptr<dht::crypto::Certificate
             // local contact/conversation-list change. This avoids waking up
             // devices (especially mobiles) when there is nothing new to sync.
             if (auto* sm = shared->syncModule()) {
-                if (!sm->needsSync(deviceId)) {
+                // The list watermark does not include notes sent while this device was offline.
+                auto* conversations = shared->convModule(true);
+                if (!sm->needsSync(deviceId)
+                    && (!conversations || sm->isConnected(deviceId) || !conversations->hasPersonalThread())) {
                     JAMI_DEBUG("[Account {}] [device {}] up to date, skipping sync connection",
                                shared->getAccountID(),
                                deviceId);
