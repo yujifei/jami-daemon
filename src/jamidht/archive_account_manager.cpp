@@ -15,6 +15,13 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "archive_account_manager.h"
+#include "jamiaccount_config.h"
+#ifdef LANQIAO_INVITE_ONLY
+#include "lanqiao_access.h"
+#include "lanqiao_login.h"
+#include "jami/configurationmanager_interface.h"
+#endif
+
 #include "accountarchive.h"
 #include "fileutils.h"
 #include "libdevcrypto/Common.h"
@@ -225,6 +232,12 @@ ArchiveAccountManager::setValidity(std::string_view scheme,
 void
 ArchiveAccountManager::createAccount(AuthContext& ctx)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (ctx.credentials->inviteCode.empty()) {
+        ctx.onFailure(AuthError::INVALID_ARGUMENTS, "Invitation required");
+        return;
+    }
+#endif
     AccountArchive a;
     auto ca = dht::crypto::generateEcIdentity("Jami CA");
     if (!ca.first || !ca.second) {
@@ -241,12 +254,55 @@ ArchiveAccountManager::createAccount(AuthContext& ctx)
     a.ca_key = ca.first;
     auto keypair = dev::KeyPair::create();
     a.eth_key = keypair.secret().makeInsecure().asBytes();
+#ifdef LANQIAO_INVITE_ONLY
+    if (!lq::enroll(*a.id.first,ctx.credentials->inviteCode)) {
+        ctx.onFailure(AuthError::INVALID_ARGUMENTS, "Invite rejected or service unavailable");
+        return;
+    }
+    ctx.credentials->inviteCode.clear();
+#endif
     onArchiveLoaded(ctx, std::move(a), false);
+}
+
+int
+ArchiveAccountManager::savePasswordLogin(const std::string& name, const std::string& localPassword,
+                                         const std::string& loginPassword)
+{
+#ifdef LANQIAO_INVITE_ONLY
+    try {
+        auto archive = readArchive(fileutils::ARCHIVE_AUTH_SCHEME_PASSWORD, localPassword);
+        try {
+            return lq::saveLogin(archive, name, loginPassword) ? 0 : 2;
+        } catch (...) { return 2; }
+    } catch (...) { return 1; }
+#else
+    return 2;
+#endif
 }
 
 void
 ArchiveAccountManager::loadFromFile(AuthContext& ctx)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (ctx.credentials->uri.rfind("lq-login:", 0) == 0) {
+        AccountArchive restored;
+        try {
+            restored = lq::loadLogin(ctx.credentials->uri.substr(9), ctx.credentials->password);
+            const auto id = restored.id.first->getPublicKey().getId().toString();
+            for (const auto& other : libjami::getAccountList()) {
+                if (other != accountId_ && libjami::getAccountDetails(other)["Account.username"] == id)
+                    throw std::runtime_error("Already on this device");
+            }
+            if (!lq::enroll(*restored.id.first, ""))
+                throw std::runtime_error("Inactive member");
+        } catch (...) {
+            ctx.onFailure(AuthError::INVALID_ARGUMENTS,"Password login unavailable");
+            return;
+        }
+        onArchiveLoaded(ctx, std::move(restored), false);
+        return;
+    }
+#endif
     JAMI_WARNING("[Account {}] [Auth] Loading archive from: {}", accountId_, ctx.credentials->uri.c_str());
     AccountArchive archive;
     try {
@@ -256,6 +312,12 @@ ArchiveAccountManager::loadFromFile(AuthContext& ctx)
         ctx.onFailure(AuthError::INVALID_ARGUMENTS, ex.what());
         return;
     }
+#ifdef LANQIAO_INVITE_ONLY
+    if (!archive.id.first || !lq::enroll(*archive.id.first,ctx.credentials->inviteCode)) {
+        ctx.onFailure(AuthError::INVALID_ARGUMENTS, "Membership or invitation required");
+        return;
+    }
+#endif
     onArchiveLoaded(ctx, std::move(archive), false);
 }
 
@@ -609,7 +671,20 @@ ArchiveAccountManager::startLoadArchiveFromDevice(const std::shared_ptr<AuthCont
         config->ioContext = Manager::instance().ioContext();
         config->factory = Manager::instance().getIceTransportFactory();
         config->rng = std::make_unique<std::mt19937_64>(Manager::instance().getSeededRandomEngine());
+#ifdef LANQIAO_INVITE_ONLY
+        // Pairing has no account credentials yet. Only request an auth channel.
+        config->turnEnabled = false;
+        dht::DhtRunner::Config pairing;
+        pairing.dht_config.id = config->id;
+        pairing.dht_config.node_config.network = LANQIAO_NETWORK_ID;
+        pairing.threaded = true;
+        pairing.peer_discovery = pairing.peer_publish = true;
+        config->dht = std::make_shared<dht::DhtRunner>();
+        config->dht->run(0,pairing);
+        config->dht->bootstrap(DHT_DEFAULT_BOOTSTRAP);
+#else
         config->turnEnabled = true;
+#endif
         config->turnServer = DEFAULT_TURN_SERVER;
         config->turnServerUserName = DEFAULT_TURN_USERNAME;
         config->turnServerPwd = privateRelayPassword();
@@ -1235,9 +1310,12 @@ ArchiveAccountManager::onArchiveLoaded(AuthContext& ctx, AccountArchive&& a, boo
                                                                                ? FALSE_STR
                                                                                : TRUE_STR;
 
-        a.save(fileutils::getFullPath(path_, archivePath_),
-               ctx.credentials ? ctx.credentials->password_scheme : "",
-               ctx.credentials ? ctx.credentials->password : "");
+        if (!a.save(fileutils::getFullPath(path_, archivePath_),
+                    ctx.credentials ? ctx.credentials->password_scheme : "",
+                    ctx.credentials ? ctx.credentials->password : "")) {
+            ctx.onFailure(AuthError::UNKNOWN, "Unable to store account");
+            return;
+        }
     }
 
     if (not a.id.second->isCA()) {

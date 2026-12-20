@@ -242,6 +242,10 @@ void
 JamiAccountConfig::fromMap(const std::map<std::string, std::string>& details)
 {
     SipAccountBaseConfig::fromMap(details);
+#ifdef LANQIAO_INVITE_ONLY
+    if (auto it = details.find("LanQiao.Invite"); it != details.end())
+        inviteCode = it->second;
+#endif
     isolateRelayCredential(*this);
     // TLS
     parsePath(details, Conf::CONFIG_TLS_CA_LIST_FILE, tlsCaListFile, path);

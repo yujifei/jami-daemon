@@ -25,6 +25,7 @@
 #include "fileutils.h"
 #include "sip/sipaccount.h"
 #include "jamidht/jamiaccount.h"
+#include "jamidht/archive_account_manager.h"
 #include "jamidht/service_manager.h"
 #include "sip/sipaccount_config.h"
 #include "jamidht/jamiaccount_config.h"
@@ -368,6 +369,18 @@ provideAccountAuthentication(const std::string& accountId,
         return true;
     }
     return false;
+}
+
+int
+savePasswordLogin(const std::string& accountId, const std::string& name, const std::string& localPassword,
+                  const std::string& loginPassword)
+{
+    if (auto account = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId)) {
+        auto manager = std::dynamic_pointer_cast<jami::ArchiveAccountManager>(account->accountManager());
+        if (manager)
+            return manager->savePasswordLogin(name, localPassword, loginPassword);
+    }
+    return 2;
 }
 
 bool

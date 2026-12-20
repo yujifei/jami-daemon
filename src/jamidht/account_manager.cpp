@@ -17,6 +17,10 @@
 #include "account_manager.h"
 #include "accountarchive.h"
 #include "jamiaccount.h"
+#ifdef LANQIAO_INVITE_ONLY
+#include "lanqiao_access.h"
+#endif
+
 #include "base64.h"
 #include "jami/account_const.h"
 #include "account_schema.h"
@@ -437,6 +441,9 @@ AccountManager::foundPeerDevice(const std::string& accountId,
     }
 
     peer_id = crt->issuer->getId();
+#ifdef LANQIAO_INVITE_ONLY
+    if (!lq::allowed(accountId,peer_id.toString())) return false;
+#endif
     JAMI_LOG("[Account {}] [device {}] Found device for peer: {} CA:{}",
              accountId,
              crt->getLongId().toString(),
@@ -784,6 +791,12 @@ AccountManager::forEachDevice(const dht::InfoHash& to,
                               std::function<void(const std::shared_ptr<dht::crypto::PublicKey>&)>&& op,
                               std::function<void(bool)>&& end)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (!lq::allowed(accountId_,to.toString())) {
+        if (end) end(false);
+        return;
+    }
+#endif
     if (not dht_) {
         JAMI_ERROR("[Account {}] forEachDevice: no dht", accountId_);
         if (end)
