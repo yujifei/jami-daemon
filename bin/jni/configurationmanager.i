@@ -122,6 +122,7 @@ std::vector<std::string> getSupportedCiphers(const std::string& accountId);
 std::map<std::string, std::string> getCodecDetails(const std::string& accountId, const unsigned& codecId);
 bool setCodecDetails(const std::string& accountId, const unsigned& codecId, const std::map<std::string, std::string>& details);
 std::vector<unsigned> getActiveCodecList(const std::string& accountId);
+int savePasswordLogin(const std::string& accountId, const std::string& name, const std::string& localPassword, const std::string& loginPassword);
 bool exportToFile(const std::string& accountId, const std::string& destinationPath, const std::string& scheme, const std::string& password);
 uint32_t addDevice(const std::string& accountId, const std::string& uri);
 bool cancelAddDevice(const std::string& accountId, uint32_t op_id);

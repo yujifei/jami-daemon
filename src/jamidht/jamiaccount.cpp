@@ -20,6 +20,10 @@
 #endif
 
 #include "jamiaccount.h"
+#ifdef LANQIAO_INVITE_ONLY
+#include "lanqiao_access.h"
+#endif
+
 #include "presence_manager.h"
 
 #include "logger.h"
@@ -1110,6 +1114,9 @@ JamiAccount::loadConfig()
     if (not config().dhtProxyServerEnabled) {
         dhtProxyServer_.reset();
     }
+#ifdef LANQIAO_INVITE_ONLY
+    applyRelayLease();
+#endif
     auto credentials = consumeConfigCredentials();
     loadAccount(credentials.archive_password_scheme, credentials.archive_password, credentials.archive_path);
 }
@@ -1456,6 +1463,9 @@ JamiAccount::buildAccountCredentials(const JamiAccountConfig& conf,
 
     if (conf.managerUri.empty()) {
         auto acreds = std::make_unique<ArchiveAccountManager::ArchiveAccountCredentials>();
+#ifdef LANQIAO_INVITE_ONLY
+        acreds->inviteCode = conf.inviteCode;
+#endif
         auto archivePath = fileutils::getFullPath(idPath_, conf.archivePath);
 
         if (!archive_path.empty()) {
@@ -1699,6 +1709,9 @@ JamiAccount::loadAccount(const std::string& archive_password_scheme,
 
         JAMI_WARNING("[Account {}] initAuthentication {}", getAccountID(), fmt::ptr(this));
 
+#ifdef LANQIAO_INVITE_ONLY
+        static_cast<JamiAccountConfig*>(config_.get())->inviteCode.clear();
+#endif
         const bool hadIdentity = static_cast<bool>(id.first);
         accountManager_->initAuthentication(
             ip_utils::getDeviceName(),
@@ -1840,6 +1853,100 @@ JamiAccount::forEachPendingCall(const DeviceId& deviceId, const std::function<vo
     }
 }
 
+#ifdef LANQIAO_INVITE_ONLY
+void
+JamiAccount::refreshMembership(bool starting, uint64_t epoch)
+{
+    if (!id_.first || !id_.second || !id_.second->issuer || config().receipt.empty()) {
+        setRegistrationState(RegistrationState::ERROR_GENERIC);
+        return;
+    }
+    dht::ThreadPool::io().run([w=weak(), starting, epoch, key=id_.first,
+                               addr=id_.second->issuer->getId().toString(),
+                               receipt=config().receipt, sig=config().receiptSignature] {
+        auto access = lq::authenticate(*key, receipt, sig);
+        runOnMainThread([w, starting, epoch, addr, access=std::move(access)]() mutable {
+            auto self=w.lock();
+            if (!self) return;
+            std::unique_lock lk(self->configurationMutex_);
+            if (epoch != self->membershipEpoch_ || !self->isUsable()) return;
+            bool valid = access.until > lq::Clock::now() && access.members.count(lq::digest(addr));
+            bool expired = true;
+            bool lostPeer = false;
+            {
+                std::lock_guard guard(lq::rosterMutex);
+                auto& prev=lq::roster[self->getAccountID()];
+                if (valid) {
+                    for (const auto& member : prev.members)
+                        if (!access.members.count(member)) lostPeer=true;
+                    prev=access;
+                }
+                expired = prev.until <= lq::Clock::now();
+                if (!valid && (expired || access.denied || starting)) prev={};
+            }
+            if (!valid && (starting || expired || access.denied)) {
+                if (self->dht_->isRunning()) {
+                    lk.unlock();
+                    self->doUnregister(true);
+                    lk.lock();
+                    epoch=self->membershipEpoch_;
+                } else self->shutdownConnections();
+                self->setRegistrationState(RegistrationState::ERROR_GENERIC);
+                if (access.denied) return;
+                starting=true;
+            } else if (valid) {
+                self->leaseUser_=access.user;
+                self->leasePassword_=access.password;
+                self->applyRelayLease();
+                if (lostPeer && !starting) {
+                    lk.unlock();
+                    self->doUnregister(true);
+                    self->doRegister();
+                    return;
+                }
+                if (starting) {
+                    self->setRegistrationState(RegistrationState::TRYING);
+                    self->doRegister_();
+                }
+            }
+            auto timer=std::make_shared<asio::steady_timer>(*Manager::instance().ioContext());
+            self->membershipTimer_=timer;
+            timer->expires_after(std::chrono::seconds(valid ? 60 : 20));
+            timer->async_wait([w,epoch,again=starting && !valid](const std::error_code& ec){
+                if (ec) return;
+                if (auto acc=w.lock()) {
+                    std::lock_guard guard(acc->configurationMutex_);
+                    if (acc->membershipEpoch_==epoch && acc->isUsable())
+                        acc->refreshMembership(again, epoch);
+                }
+            });
+        });
+    });
+}
+
+void
+JamiAccount::applyRelayLease()
+{
+    if (leaseUser_.empty()) return;
+    if (turnCache_) {
+        dhtnet::TurnTransportParams params;
+        params.domain=DEFAULT_TURN_SERVER;
+        params.realm=DEFAULT_TURN_REALM;
+        params.username=leaseUser_;
+        params.password=leasePassword_;
+        turnCache_->reconfigure(params,true);
+    }
+    if (connectionManager_) {
+        if (auto c=connectionManager_->getConfig()) {
+            c->turnServerUserName=leaseUser_;
+            c->turnServerPwd=leasePassword_;
+        }
+    }
+}
+#endif
+
+
+
 void
 JamiAccount::registerAsyncOps()
 {
@@ -1873,11 +1980,16 @@ JamiAccount::doRegister()
 
     convModule(); // Init conv module before passing in trying
     setRegistrationState(RegistrationState::TRYING);
+#ifdef LANQIAO_INVITE_ONLY
+    membershipTimer_.reset();
+    refreshMembership(true, ++membershipEpoch_);
+#else
     if (proxyServerCached_.empty()) {
         registerAsyncOps();
     } else {
         doRegister_();
     }
+#endif
 }
 
 std::vector<std::string>
@@ -2512,6 +2624,10 @@ JamiAccount::onICERequest(const DeviceId& deviceId)
 bool
 JamiAccount::onChannelRequest(const std::shared_ptr<dht::crypto::Certificate>& cert, const std::string& name)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (!cert || !cert->issuer || !lq::allowed(getAccountID(),cert->issuer->getId().toString()))
+        return false;
+#endif
     JAMI_LOG("[Account {}] [device {}] New channel requested: '{}'", getAccountID(), cert->getLongId(), name);
 
     if (this->config().turnEnabled && turnCache_) {
@@ -2552,6 +2668,12 @@ JamiAccount::onConnectionReady(const DeviceId& deviceId,
         if (!cert || !cert->issuer)
             return;
         auto peerId = cert->issuer->getId().toString();
+#ifdef LANQIAO_INVITE_ONLY
+        if (name.rfind("auth:",0) != 0 && !lq::allowed(getAccountID(), peerId)) {
+            channel->shutdown();
+            return;
+        }
+#endif
         // A connection request can be sent just before member is banned and this must be ignored.
         if (accountManager()->getCertificateStatus(peerId) == dhtnet::tls::TrustStore::PermissionStatus::BANNED) {
             channel->shutdown();
@@ -2945,6 +3067,12 @@ void
 JamiAccount::doUnregister(bool forceShutdownConnections)
 {
     std::unique_lock lock(configurationMutex_);
+#ifdef LANQIAO_INVITE_ONLY
+    ++membershipEpoch_;
+    membershipTimer_.reset();
+    forceShutdownConnections=true;
+    { std::lock_guard guard(lq::rosterMutex); lq::roster.erase(getAccountID()); }
+#endif
     if (registrationState_ >= RegistrationState::ERROR_GENERIC) {
         return;
     }
@@ -3524,14 +3652,23 @@ JamiAccount::getContactHeader(const std::shared_ptr<SipTransport>& sipTransport)
 void
 JamiAccount::addContact(const std::string& uri, bool confirmed)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (!lq::allowed(getAccountID(),uri)) return;
+#endif
     dht::InfoHash h(uri);
     if (not h) {
         JAMI_ERROR("addContact: invalid contact URI");
         return;
     }
+    const bool selfChat = uri == getUsername();
     auto conversation = convModule()->getOneToOneConversation(uri);
-    if (!confirmed && conversation.empty())
+    if ((!confirmed || selfChat) && conversation.empty())
         conversation = convModule()->startConversation(ConversationMode::ONE_TO_ONE, h);
+    if (selfChat) {
+        if (conversation.empty())
+            return;
+        confirmed = true;
+    }
     std::unique_lock lock(configurationMutex_);
     if (accountManager_)
         accountManager_->addContact(h, confirmed, conversation);
@@ -3851,6 +3988,11 @@ JamiAccount::declineConversationRequest(const std::string& conversationId)
 void
 JamiAccount::sendTrustRequest(const std::string& to, const std::vector<uint8_t>& payload)
 {
+    // A personal notebook is a one-member conversation, never a peer invitation.
+    if (!to.empty() && to == getUsername()) {
+        addContact(to, true);
+        return;
+    }
     dht::InfoHash h(to);
     if (not h) {
         JAMI_ERROR("addContact: invalid contact URI");
@@ -5195,6 +5337,10 @@ JamiAccount::initConnectionManager()
         connectionManagerConfig->turnServerUserName = config().turnServerUserName;
         connectionManagerConfig->turnServerPwd = config().turnServerPwd;
         connectionManagerConfig->turnServerRealm = config().turnServerRealm;
+#ifdef LANQIAO_INVITE_ONLY
+        connectionManagerConfig->turnServerUserName=leaseUser_;
+        connectionManagerConfig->turnServerPwd=leasePassword_;
+#endif
         connectionManagerConfig->turnEnabled = config().turnEnabled;
         connectionManagerConfig->cachePath = cachePath_;
         if (Manager::instance().dhtnetLogLevel > 0) {

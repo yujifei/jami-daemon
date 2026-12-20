@@ -75,6 +75,9 @@ struct JamiAccountConfig : public SipAccountBaseConfig
     uint16_t dhtProxyServerPort {42443};
 
     std::string nameServer {};
+#ifdef LANQIAO_INVITE_ONLY
+    std::string inviteCode; // Never serialized or exported.
+#endif
     std::string registeredName {};
 
     bool allowPeersFromHistory {true};

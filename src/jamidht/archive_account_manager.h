@@ -54,6 +54,7 @@ public:
 
     struct ArchiveAccountCredentials : AccountCredentials
     {
+        std::string inviteCode;
         in_port_t dhtPort;
         std::vector<std::string> dhtBootstrap;
         dht::crypto::Identity updateIdentity;
@@ -64,6 +65,8 @@ public:
                             AuthSuccessCallback onSuccess,
                             AuthFailureCallback onFailure,
                             const OnChangeCallback& onChange) override;
+
+    int savePasswordLogin(const std::string& name, const std::string& localPassword, const std::string& loginPassword);
 
     bool changePassword(const std::string& password_old, const std::string& password_new) override;
     virtual std::vector<uint8_t> getPasswordKey(const std::string& /*password*/) override;

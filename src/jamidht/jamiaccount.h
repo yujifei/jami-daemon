@@ -733,6 +733,13 @@ private:
     void onPeerConnected(const std::string& peerId, bool connected);
 
     void doRegister_();
+#ifdef LANQIAO_INVITE_ONLY
+    uint64_t membershipEpoch_ {0};
+    std::shared_ptr<asio::steady_timer> membershipTimer_;
+    std::string leaseUser_, leasePassword_;
+    void refreshMembership(bool starting, uint64_t epoch);
+    void applyRelayLease();
+#endif
 
     void lookupRegisteredName(const std::string& regName, const NameDirectory::Response& response);
     dht::DhtRunner::Config initDhtConfig(const JamiAccountConfig& conf);
