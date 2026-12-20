@@ -3159,7 +3159,18 @@ Conversation::updateInfos(const std::map<std::string, std::string>& map, const O
 std::map<std::string, std::string>
 Conversation::infos() const
 {
-    return pimpl_->repository_->infos();
+    auto infos = pimpl_->repository_->infos();
+    // A self thread can be created independently by two offline devices.
+    // Its root timestamp is shared, unlike the local time of joining.
+    if (mode() == ConversationMode::ONE_TO_ONE && getInitialMembers().size() == 1) {
+        const auto root = id();
+        if (const auto first = getCommit(root)) {
+            infos["selfRootTime"] = std::to_string(first->timestamp);
+            const auto head = pimpl_->repository_->getHead();
+            infos["selfHasHistory"] = !head.empty() && head != root ? "1" : "0";
+        }
+    }
+    return infos;
 }
 
 void
