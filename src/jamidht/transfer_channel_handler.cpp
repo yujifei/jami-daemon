@@ -23,6 +23,7 @@
 #include <charconv>
 
 #include "fileutils.h"
+#include "profile_sync.h"
 
 namespace jami {
 
@@ -129,7 +130,6 @@ TransferChannelHandler::onReady(const std::shared_ptr<dht::crypto::Certificate>&
     }
 
     auto start = 0u, end = 0u;
-    uint64_t lastModified = 0;
     std::string sha3Sum;
     for (const auto arg : split_string(arguments, '&')) {
         auto keyVal = split_string(arg, '=');
@@ -140,33 +140,26 @@ TransferChannelHandler::onReady(const std::shared_ptr<dht::crypto::Certificate>&
                 end = to_int<unsigned>(keyVal[1]);
             } else if (keyVal[0] == "sha3") {
                 sha3Sum = keyVal[1];
-            } else if (keyVal[0] == "modified") {
-                try {
-                    lastModified = to_int<uint64_t>(keyVal[1]);
-                } catch (const std::exception& e) {
-                    JAMI_WARNING("TransferChannel: Unable to parse modified date: {}: {}", keyVal[1], e.what());
-                }
             }
         }
     }
 
     // Check if profile
     if (idstr == "profile.vcf") {
-        dht::ThreadPool::io().run(
-            [wacc = acc->weak(), path = idPath_ / "profile.vcf", channel, idstr, lastModified, sha3Sum] {
-                if (auto acc = wacc.lock()) {
-                    if (!channel->isInitiator()) {
-                        // Only accept newest profiles
-                        if (lastModified == 0 || lastModified > fileutils::lastWriteTimeInSeconds(acc->profilePath()))
-                            acc->dataTransfer()->onIncomingProfile(channel, sha3Sum);
-                        else
-                            channel->shutdown();
-                    } else {
-                        // If it's a profile from sync
-                        acc->dataTransfer()->transferFile(channel, idstr, "", path.string());
-                    }
-                }
-            });
+        // The initiator already sends through the connectDevice callback.
+        if (channel->isInitiator())
+            return;
+        dht::ThreadPool::io().run([wacc = acc->weak(), channel, sha3Sum] {
+            if (auto acc = wacc.lock()) {
+                auto incoming = profile_sync::revision(channel->name());
+                auto local = profile_sync::modified(acc->profilePath());
+                if (incoming > local || !local
+                    || (incoming == local && sha3Sum > fileutils::sha3File(acc->profilePath())))
+                    acc->dataTransfer()->onIncomingProfile(channel, sha3Sum);
+                else
+                    channel->shutdown();
+            }
+        });
         return;
     }
 
