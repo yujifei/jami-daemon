@@ -77,6 +77,7 @@
 #include "libav_utils.h"
 #endif
 #include "fileutils.h"
+#include "profile_sync.h"
 #include "string_utils.h"
 #include "archiver.h"
 #include "data_transfer.h"
@@ -2343,6 +2344,8 @@ JamiAccount::onAccountDeviceFound(const std::shared_ptr<dht::crypto::Certificate
             auto shared = w.lock();
             if (!shared)
                 return;
+            // Contact list watermarks do not cover an offline profile edit.
+            shared->sendProfile("", shared->getUsername(), deviceId.toString());
             // Only establish a sync connection if this device may be missing a
             // local contact/conversation-list change. This avoids waking up
             // devices (especially mobiles) when there is nothing new to sync.
@@ -4310,16 +4313,23 @@ JamiAccount::sendProfileToPeers()
         return;
     std::set<std::string> peers;
     const auto& accountUri = accountManager_->getInfo()->accountId;
+    // The same identity may have several devices and no active chat.
+    std::set<std::string> ownDevices;
+    for (const auto& entry : getKnownDevices()) {
+        if (entry.first != currentDeviceId() && ownDevices.emplace(entry.first).second)
+            sendProfile("", accountUri, entry.first);
+    }
     // TODO: avoid using getConnectionList
     for (const auto& connection : connectionManager_->getConnectionList()) {
         const auto& device = connection.at("device");
         const auto& peer = connection.at("peer");
-        if (!peers.emplace(peer).second)
-            continue;
         if (peer == accountUri) {
-            sendProfile("", accountUri, device);
+            if (device != currentDeviceId() && ownDevices.emplace(device).second)
+                sendProfile("", accountUri, device);
             continue;
         }
+        if (!peers.emplace(peer).second)
+            continue;
         const auto& conversationId = convModule()->getOneToOneConversation(peer);
         if (!conversationId.empty()) {
             sendProfile(conversationId, peer, device);
@@ -4763,7 +4773,10 @@ JamiAccount::sendProfile(const std::string& convId, const std::string& peerUri, 
         return;
     auto currentSha3 = fileutils::sha3File(accProfilePath);
     // VCard sync for peerUri
-    if (not needToSendProfile(peerUri, deviceId, currentSha3)) {
+    // A completed write is not an acknowledgement of installation.
+    // Always re-offer on sync. The receiver rejects identical/older cards.
+    const bool ownDevice = peerUri == getUsername();
+    if (!ownDevice && not needToSendProfile(peerUri, deviceId, currentSha3)) {
         /*JAMI_DEBUG("[Account {}] [device {}] Peer {} already got an up-to-date vCard",
                    getAccountID(),
                    deviceId,
@@ -4771,7 +4784,7 @@ JamiAccount::sendProfile(const std::string& convId, const std::string& peerUri, 
         return;
     }
     // We need a new channel
-    transferFile(convId,
+    transferFile(ownDevice ? std::string{} : convId,
                  accProfilePath.string(),
                  deviceId,
                  "profile.vcf",
@@ -4779,8 +4792,10 @@ JamiAccount::sendProfile(const std::string& convId, const std::string& peerUri, 
                  0,
                  0,
                  currentSha3,
-                 fileutils::lastWriteTimeInSeconds(accProfilePath),
-                 [accId = getAccountID(), peerUri, deviceId]() {
+                 ownDevice ? profile_sync::modified(accProfilePath) : fileutils::lastWriteTimeInSeconds(accProfilePath),
+                 [accId = getAccountID(), peerUri, deviceId, ownDevice]() {
+                     if (ownDevice)
+                         return;
                      // Mark the VCard as sent
                      auto sendDir = fileutils::get_cache_dir() / accId / "vcard" / peerUri;
                      auto path = sendDir / deviceId;
@@ -5096,7 +5111,9 @@ JamiAccount::transferFile(const std::string& conversationId,
 {
     std::string modified;
     if (lastWriteTime != 0) {
-        modified = fmt::format("&modified={}", lastWriteTime);
+        modified = conversationId.empty() && fileId == "profile.vcf"
+                       ? fmt::format("&modified={}&modified_ms={}", lastWriteTime / 1000, lastWriteTime)
+                       : fmt::format("&modified={}", lastWriteTime);
     }
     auto fid = fileId == "profile.vcf" ? fmt::format("profile.vcf?sha3={}{}", sha3Sum, modified) : fileId;
     auto channelName = conversationId.empty()

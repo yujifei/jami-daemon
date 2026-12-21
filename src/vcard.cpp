@@ -34,6 +34,8 @@ toMap(std::string_view content)
 
     std::string_view line;
     while (jami::getline(content, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
         if (line.size()) {
             const auto dblptPos = line.find(':');
             if (dblptPos == std::string::npos)
@@ -87,7 +89,8 @@ save(const VCardData& vCard, const std::filesystem::path& path, const std::files
 {
     std::filesystem::path tmpPath = path;
     tmpPath += ".tmp";
-    std::ofstream file(tmpPath);
+    std::lock_guard lock(dhtnet::fileutils::getFileLock(path));
+    std::ofstream file(tmpPath, std::ios::binary);
     if (file.is_open()) {
         file << vCard::utils::toString(vCard);
         file.close();

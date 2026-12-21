@@ -19,6 +19,8 @@
 
 #include "base64.h"
 #include "fileutils.h"
+#include "profile_sync.h"
+#include "account.h"
 #include "manager.h"
 #include "client/jami_signal.h"
 
@@ -902,7 +904,14 @@ TransferManager::onIncomingProfile(const std::shared_ptr<dhtnet::ChannelSocket>&
                                        : std::string(fileId.substr(0, fileId.size() - 4 /*.vcf*/));
 
     std::lock_guard lk(pimpl_->mapMutex_);
-    auto idx = std::make_pair(deviceId, uri);
+    const bool own = !pimpl_->accountUri_.empty() && uri == pimpl_->accountUri_;
+    const auto revision = own ? profile_sync::revision(chName) : 0;
+    if (own && cert->issuer->getId().toString() != uri) {
+        dht::ThreadPool::io().run([channel] { channel->shutdown(); });
+        return;
+    }
+    // A second edit must not be dropped while the first one is in flight.
+    auto idx = std::make_pair(own ? deviceId + ":" + std::to_string(revision) + ":" + sha3Sum : deviceId, uri);
     // Check if not already an incoming file for this id and that we are waiting this file
     auto itV = pimpl_->vcards_.find(idx);
     if (itV != pimpl_->vcards_.end()) {
@@ -915,7 +924,8 @@ TransferManager::onIncomingProfile(const std::shared_ptr<dhtnet::ChannelSocket>&
     info.accountId = pimpl_->accountId_;
     info.conversationId = pimpl_->to_;
 
-    auto recvDir = fileutils::get_cache_dir() / pimpl_->accountId_ / "vcard";
+    // Local changes clear the sent-marker directory while files can be arriving.
+    auto recvDir = fileutils::get_cache_dir() / pimpl_->accountId_ / "incoming-vcards";
     dhtnet::fileutils::recursive_mkdir(recvDir);
     info.path = (recvDir / fmt::format("{:s}_{:s}_{}", deviceId, uri, tid)).string();
 
@@ -927,46 +937,57 @@ TransferManager::onIncomingProfile(const std::shared_ptr<dhtnet::ChannelSocket>&
                                                 std::filesystem::path(info.path + ".tmp"));
     auto res = pimpl_->vcards_.emplace(idx, std::move(ifile));
     if (res.second) {
-        res.first->second->onFinished([w = weak(),
-                                       uri = std::move(uri),
-                                       deviceId = std::move(deviceId),
-                                       accountId = pimpl_->accountId_,
-                                       cert = std::move(cert),
-                                       path = info.path](uint32_t code) {
-            dht::ThreadPool().computation().run([w,
-                                                 uri = std::move(uri),
-                                                 deviceId = std::move(deviceId),
-                                                 accountId = std::move(accountId),
-                                                 path = std::move(path),
-                                                 code] {
-                if (auto sthis_ = w.lock()) {
-                    auto& pimpl = sthis_->pimpl_;
-
-                    auto destPath = sthis_->profilePath(uri);
-                    try {
-                        // Move profile to destination path
-                        std::lock_guard lock(dhtnet::fileutils::getFileLock(destPath));
-                        dhtnet::fileutils::recursive_mkdir(destPath.parent_path());
-                        std::filesystem::rename(path, destPath);
-                        if (!pimpl->accountUri_.empty() && uri == pimpl->accountUri_) {
-                            // If this is the account profile, link or copy it to the account profile path
-                            if (!fileutils::createFileLink(pimpl->accountProfilePath_, destPath)) {
-                                std::error_code ec;
-                                std::filesystem::copy_file(destPath, pimpl->accountProfilePath_, ec);
-                            }
+        res.first->second->onFinished([w = weak(), idx, own, revision, sha3Sum, path = info.path](uint32_t code) {
+            dht::ThreadPool::computation().run([w, idx, own, revision, sha3Sum, path, code] {
+                auto self = w.lock();
+                if (!self)
+                    return;
+                auto& impl = *self->pimpl_;
+                {
+                    std::lock_guard lk(impl.mapMutex_);
+                    impl.vcards_.erase(idx);
+                }
+                if (code != uint32_t(libjami::DataTransferEventCode::finished))
+                    return;
+                const auto& uri = idx.second;
+                const auto dest = self->profilePath(uri);
+                try {
+                    std::lock_guard lock(dhtnet::fileutils::getFileLock(dest));
+                    if (own) {
+                        // Recheck after download against any intervening local or remote edit.
+                        auto local = profile_sync::modified(impl.accountProfilePath_);
+                        if (local && (revision < local
+                                      || (revision == local && sha3Sum <= fileutils::sha3File(impl.accountProfilePath_)))) {
+                            std::filesystem::remove(path);
+                            return;
                         }
-                    } catch (const std::exception& e) {
-                        JAMI_ERROR("{}", e.what());
+                        if (revision)
+                            profile_sync::stamp(path, revision);
                     }
-
-                    std::lock_guard lk {pimpl->mapMutex_};
-                    auto itO = pimpl->vcards_.find({deviceId, uri});
-                    if (itO != pimpl->vcards_.end())
-                        pimpl->vcards_.erase(itO);
-                    if (code == uint32_t(libjami::DataTransferEventCode::finished)) {
-                        emitSignal<libjami::ConfigurationSignal::ProfileReceived>(accountId, uri, destPath.string());
+                    dhtnet::fileutils::recursive_mkdir(dest.parent_path());
+                    std::filesystem::rename(path, dest);
+                    if (own && !fileutils::createFileLink(impl.accountProfilePath_, dest, true)) {
+                        std::filesystem::copy_file(dest, impl.accountProfilePath_, std::filesystem::copy_options::overwrite_existing);
+                        if (revision)
+                            profile_sync::stamp(impl.accountProfilePath_, revision);
+                    }
+                } catch (const std::exception& e) {
+                    JAMI_ERROR("Unable to install profile: {}", e.what());
+                    return;
+                }
+                if (own) {
+                    // Persist the name too. Account details are reloaded on restart.
+                    if (auto account = Manager::instance().getAccount(impl.accountId_)) {
+                        const auto card = account->getProfileVcard();
+                        auto it = card.find(vCard::Property::FORMATTED_NAME);
+                        if (it != card.end() && it->second != account->getDisplayName()) {
+                            account->editConfig([&](AccountConfig& cfg) { cfg.displayName = it->second; });
+                            emitSignal<libjami::ConfigurationSignal::AccountDetailsChanged>(impl.accountId_,
+                                                                                           account->getAccountDetails());
+                        }
                     }
                 }
+                emitSignal<libjami::ConfigurationSignal::ProfileReceived>(impl.accountId_, uri, dest.string());
             });
         });
         res.first->second->process();
