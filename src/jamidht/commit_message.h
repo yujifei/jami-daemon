@@ -36,6 +36,7 @@ constexpr const char* const DEVICE {"device"};
 constexpr const char* const CONF_ID {"confId"};
 constexpr const char* const TO {"to"};
 constexpr const char* const REASON {"reason"};
+constexpr const char* const CALL_MEDIA {"callMedia"};
 constexpr const char* const DURATION {"duration"};
 constexpr const char* const TID {"tid"};
 constexpr const char* const DISPLAY_NAME {"displayName"};
@@ -111,6 +112,7 @@ struct CommitMessage
     std::string device {};
     std::string duration {};
     std::string reason {};
+    std::string callMedia {}; // Original one-to-one offer, absent in older records.
     std::string to {};
     std::string tid {};
     std::string displayName {};

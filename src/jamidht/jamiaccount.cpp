@@ -3643,6 +3643,11 @@ void
 JamiAccount::removeContact(const std::string& uri, bool ban)
 {
     std::lock_guard lock(configurationMutex_);
+    if (accountManager_ && accountManager_->getInfo()) {
+        const auto& self = accountManager_->getInfo()->accountId;
+        if (uri == self || uri == "jami:" + self || uri == "ring:" + self)
+            return;
+    }
     if (accountManager_)
         accountManager_->removeContact(uri, ban);
     else

@@ -294,7 +294,7 @@ public:
      * @param duration_ms   The call duration in ms
      * @param reason
      */
-    void addCallHistoryMessage(const std::string& uri, uint64_t duration_ms, const std::string& reason);
+    void addCallHistoryMessage(const std::string& uri, uint64_t duration_ms, const std::string& reason, bool video);
 
     // Received that a peer displayed a message
     bool onMessageDisplayed(const std::string& peer,

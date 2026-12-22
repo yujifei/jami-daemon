@@ -500,6 +500,7 @@ protected:
     CallState callState_ {CallState::INACTIVE};
 
     std::string reason_ {};
+    bool initialVideo_ {false};
 
     /** Direct IP-to-IP or classic call */
     bool isIPToIP_ {false};
