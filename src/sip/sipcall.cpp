@@ -212,6 +212,8 @@ SIPCall::SIPCall(const std::shared_ptr<SIPAccountBase>& account,
                mediaList.size());
 
     initMediaStreams(mediaAttrList);
+    // Remember the original offer even if the camera is toggled during the call.
+    initialVideo_ = hasVideo();
 }
 
 SIPCall::~SIPCall()

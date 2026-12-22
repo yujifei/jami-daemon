@@ -53,6 +53,9 @@ CommitMessage::toJson() const
     if (!to.empty()) {
         value[CommitKey::TO] = to;
     }
+    if (!callMedia.empty()) {
+        value[CommitKey::CALL_MEDIA] = callMedia;
+    }
     if (!reason.empty()) {
         value[CommitKey::REASON] = reason;
     }
@@ -122,6 +125,8 @@ CommitMessage::fromString(const std::string& str)
         msg.confId = value.get(CommitKey::CONF_ID, "").asString();
         msg.to = value.get(CommitKey::TO, "").asString();
         msg.reason = value.get(CommitKey::REASON, "").asString();
+        if (const auto& media = value[CommitKey::CALL_MEDIA]; media.isString())
+            msg.callMedia = media.asString();
         msg.duration = value.get(CommitKey::DURATION, "").asString();
         msg.tid = value.get(CommitKey::TID, "").asString();
         msg.displayName = value.get(CommitKey::DISPLAY_NAME, "").asString();

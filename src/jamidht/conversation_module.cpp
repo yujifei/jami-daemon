@@ -2981,13 +2981,14 @@ ConversationModule::reactToMessage(const std::string& conversationId,
 }
 
 void
-ConversationModule::addCallHistoryMessage(const std::string& uri, uint64_t duration_ms, const std::string& reason)
+ConversationModule::addCallHistoryMessage(const std::string& uri, uint64_t duration_ms, const std::string& reason, bool video)
 {
     auto finalUri = uri.substr(0, uri.find("@ring.dht"));
     finalUri = finalUri.substr(0, uri.find("@jami.dht"));
     auto convId = getOneToOneConversation(finalUri);
     if (!convId.empty()) {
         auto message = CommitMessage::outgoingCallEnd(finalUri, duration_ms, reason);
+        message.callMedia = video ? "video" : "audio";
         pimpl_->createCommit(convId, std::move(message));
     }
 }
@@ -4150,6 +4151,9 @@ ConversationModule::removeConversation(const std::string& conversationId)
         std::lock_guard lk(conversation->mtx);
         conv = conversation->conversation;
     }
+
+    if (conv && personalThread(*conv, pimpl_->username_))
+        return false;
 
     auto sendNotification = [&](const std::string& convId) {
         if (auto convObj = pimpl_->getConversation(convId)) {
