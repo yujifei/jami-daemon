@@ -97,6 +97,12 @@ AudioRtpSession::startSender()
 
     // sender sets up input correctly, we just keep a reference in case startSender is called
     audioInput_ = jami::getAudioInput(audioInputId);
+    if (!audioInput_) {
+        // Receive-only clients can negotiate audio without local capture.
+        JAMI_WARNING("No local audio input available");
+        sender_.reset();
+        return;
+    }
     audioInput_->setRecorderCallback([w = weak_from_this()](const MediaStream& ms) {
         asio::post(*Manager::instance().ioContext(), [w = std::move(w), ms]() {
             if (auto shared = w.lock())
