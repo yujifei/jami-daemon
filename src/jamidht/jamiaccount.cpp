@@ -729,6 +729,14 @@ JamiAccount::startOutgoingCall(const std::shared_ptr<SIPCall>& call, const std::
         throw std::invalid_argument("Invalid peer account: " + toUri);
     }
 
+#ifdef LANQIAO_INVITE_ONLY
+    // Apply the same membership check to cached channels as to DHT results.
+    if (!lq::allowed(getAccountID(), toUri)) {
+        call->onFailure(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
+        return;
+    }
+#endif
+    const DeviceId localDevice(currentDeviceId());
     // Call connected devices
     std::set<DeviceId> devices;
     std::unique_lock lkSipConn(sipConnsMtx_);
@@ -784,7 +792,7 @@ JamiAccount::startOutgoingCall(const std::shared_ptr<SIPCall>& call, const std::
 
     std::vector<std::shared_ptr<dhtnet::ChannelSocket>> channels;
     for (auto& [key, value] : sipConns_) {
-        if (key.first != toUri)
+        if (key.first != toUri || key.second == localDevice)
             continue;
         if (value.empty())
             continue;
@@ -849,28 +857,51 @@ JamiAccount::startOutgoingCall(const std::shared_ptr<SIPCall>& call, const std::
     for (const auto& channel : channels)
         channel->sendBeacon();
 
-    // Find listening devices for this account
+    // dhtnet rejects a channel to this device synchronously. Such a failure
+    // can end the parent call before another device announcement arrives.
+    auto dial = [w = weak(), wCall, sendRequest](const DeviceId& id) {
+        auto account = w.lock();
+        auto call = wCall.lock();
+        if (!account || !call)
+            return;
+        const auto state = call->getConnectionState();
+        if (state != Call::ConnectionState::TRYING && state != Call::ConnectionState::PROGRESSING)
+            return;
+        {
+            std::lock_guard lk(account->onConnectionClosedMtx_);
+            account->onConnectionClosed_[id] = sendRequest;
+        }
+        sendRequest(id, false);
+    };
+
+    // A connected sync or chat channel may precede the DHT announcement.
+    // Open SIP on that authenticated connection without ringing it twice.
+    for (const auto& connection : getConnectionList()) {
+        auto peer = connection.find("peer");
+        auto device = connection.find("device");
+        if (peer == connection.end() || peer->second != toUri || device == connection.end())
+            continue;
+        const DeviceId id(device->second);
+        if (id && id != localDevice && isConnectedWith(id) && devices.emplace(id).second)
+            dial(id);
+    }
+
+    auto foundRemote = std::make_shared<std::atomic_bool>(!devices.empty());
     accountManager_->forEachDevice(
         peer_account,
-        [this, devices = std::move(devices), sendRequest](const std::shared_ptr<dht::crypto::PublicKey>& dev) {
-            // Test if already sent via a SIP transport
-            auto deviceId = dev->getLongId();
-            if (devices.find(deviceId) != devices.end())
+        [localDevice, devices = std::move(devices), dial, foundRemote](const auto& dev) {
+            const auto id = dev->getLongId();
+            if (id == localDevice || devices.count(id))
                 return;
-            {
-                std::lock_guard lk(onConnectionClosedMtx_);
-                onConnectionClosed_[deviceId] = sendRequest;
-            }
-            sendRequest(deviceId, false);
+            *foundRemote = true;
+            dial(id);
         },
-        [wCall](bool ok) {
-            if (not ok) {
-                if (auto call = wCall.lock()) {
-                    JAMI_WARNING("[call:{}] No devices found", call->getCallId());
-                    // Note: if a P2P connection exists, the call will be at least in CONNECTING
-                    if (call->getConnectionState() == Call::ConnectionState::TRYING)
-                        call->onFailure(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
-                }
+        [wCall, foundRemote](bool) {
+            // A local-only result is not callable. Conversely, an empty DHT
+            // result must not cancel a pending call on a live connection.
+            if (!*foundRemote) {
+                if (auto call = wCall.lock(); call && call->getConnectionState() == Call::ConnectionState::TRYING)
+                    call->onFailure(PJSIP_SC_TEMPORARILY_UNAVAILABLE);
             }
         });
 }
