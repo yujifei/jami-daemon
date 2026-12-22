@@ -2919,6 +2919,10 @@ ConversationRepository::Impl::convCommitToMap(const ConversationCommit& commit) 
     message["parents"] = parents;
     message["linearizedParent"] = commit.linearized_parent;
     message["author"] = commit.authorId;
+    // Derive presentation metadata locally, including for pre-upgrade history.
+    // Keep the actual author and conference host unchanged.
+    if (commit.authorId == userId_ && !commit.author.email.empty() && !deviceId_.empty())
+        message["fromOtherDevice"] = commit.author.email != deviceId_ ? "1" : "0";
     message["type"] = type;
     message["timestamp"] = std::to_string(commit.timestamp);
 
