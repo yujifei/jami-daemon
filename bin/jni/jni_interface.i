@@ -221,6 +221,12 @@ namespace std {
  * that are not declared elsewhere in the c++ code
  */
 
+// Set the path from the native runtime that will create the OpenDHT TLS context.
+// On translated ABIs the JVM and the native library can have separate environments.
+bool configureDirectoryCa(const std::string& path) {
+    return !path.empty() && path.front() == '/' && setenv("CA_ROOT_FILE", path.c_str(), 1) == 0;
+}
+
 void init(ConfigurationCallback* confM, Callback* callM, PresenceCallback* presM, DataTransferCallback* dataM, VideoCallback* videoM, ConversationCallback* convM, NetworkServiceCallback* nsMgr) {
     using namespace std::placeholders;
 
