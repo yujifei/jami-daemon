@@ -34,6 +34,8 @@ inline Json::Value post(const std::string& path, const Json::Value& payload)
                     result = std::move(doc);
             } else if (r.status_code == 403)
                 result["denied"] = true;
+            else if (r.status_code == 429)
+                result["limited"] = true;
             io.stop();
         });
         request->send();
@@ -68,6 +70,25 @@ inline bool enroll(const dht::crypto::PrivateKey& key, const std::string& invite
     return post("/join", doc).get("success", false).asBool();
 }
 
+// The signed purpose prevents a background lease renewal from authorizing an invitation.
+inline Json::Value deviceRequest(const dht::crypto::PrivateKey& device,
+                                 const std::string& receipt,
+                                 const std::vector<uint8_t>& signedReceipt,
+                                 bool invite)
+{
+    auto nonce = post("/challenge", Json::Value(Json::objectValue))["nonce"].asString();
+    if (nonce.size() != 64)
+        return {};
+    Json::Value doc;
+    doc["nonce"] = nonce;
+    doc["receipt"] = receipt;
+    doc["signedReceipt"] = base64::encode(signedReceipt);
+    doc["device"] = base64::encode(device.getPublicKey().toString());
+    const auto purpose = invite ? "lanqiao-invite-v1:" : "lanqiao-device-v1:";
+    doc["proof"] = base64::encode(device.sign(purpose + nonce + ":" + digest(receipt)));
+    return post(invite ? "/invite" : "/session", doc);
+}
+
 struct Lease {
     std::string user, password;
     std::unordered_set<std::string> members;
@@ -82,15 +103,7 @@ inline Lease authenticate(const dht::crypto::PrivateKey& device, const std::stri
 {
     Lease lease;
     try {
-        auto nonce = post("/challenge", Json::Value(Json::objectValue))["nonce"].asString();
-        if (nonce.size() != 64) return lease;
-        Json::Value doc;
-        doc["nonce"] = nonce;
-        doc["receipt"] = receipt;
-        doc["signedReceipt"] = base64::encode(signedReceipt);
-        doc["device"] = base64::encode(device.getPublicKey().toString());
-        doc["proof"] = base64::encode(device.sign("lanqiao-device-v1:" + nonce + ":" + digest(receipt)));
-        auto reply = post("/session", doc);
+        auto reply = deviceRequest(device, receipt, signedReceipt, false);
         lease.denied = reply.get("denied",false).asBool();
         if (!reply["members"].isArray()) return lease;
         for (auto& hash : reply["members"])

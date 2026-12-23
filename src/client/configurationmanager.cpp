@@ -26,6 +26,7 @@
 #include "sip/sipaccount.h"
 #include "jamidht/jamiaccount.h"
 #include "jamidht/archive_account_manager.h"
+#include "jamidht/lanqiao_access.h"
 #include "jamidht/service_manager.h"
 #include "sip/sipaccount_config.h"
 #include "jamidht/jamiaccount_config.h"
@@ -369,6 +370,33 @@ provideAccountAuthentication(const std::string& accountId,
         return true;
     }
     return false;
+}
+
+std::string
+createMemberInvite(const std::string& accountId)
+{
+    try {
+        auto account = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId);
+        if (!account || !account->isEnabled())
+            return "denied";
+        auto key = account->identity().first;
+        auto receipt = account->config().receipt;
+        auto signature = account->config().receiptSignature;
+        if (!key || receipt.empty() || signature.empty())
+            return "denied";
+        auto result = jami::lq::deviceRequest(*key, receipt, signature, true);
+        if (result.get("limited", false).asBool())
+            return "limited";
+        if (result.get("denied", false).asBool())
+            return "denied";
+        auto code = result["code"].asString();
+        if (code.size() == 32 && code.find_first_not_of("0123456789abcdef") == std::string::npos) {
+            for (int i = 28; i > 0; i -= 4)
+                code.insert(i, 1, '-');
+            return code;
+        }
+    } catch (...) {}
+    return {};
 }
 
 int

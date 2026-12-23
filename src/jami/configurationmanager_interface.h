@@ -68,6 +68,7 @@ LIBJAMI_PUBLIC int32_t addDevice(const std::string& accountId, const std::string
 LIBJAMI_PUBLIC bool confirmAddDevice(const std::string& accountId, uint32_t op_id);
 LIBJAMI_PUBLIC bool cancelAddDevice(const std::string& accountId, uint32_t op_id);
 
+LIBJAMI_PUBLIC std::string createMemberInvite(const std::string& accountId);
 LIBJAMI_PUBLIC int savePasswordLogin(const std::string& accountId, const std::string& name, const std::string& localPassword, const std::string& loginPassword);
 LIBJAMI_PUBLIC bool exportToFile(const std::string& accountID,
                                  const std::string& destinationPath,
