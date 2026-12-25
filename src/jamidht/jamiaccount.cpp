@@ -36,10 +36,8 @@
 #include "server_account_manager.h"
 #include "jamidht/commit_message.h"
 #include "jamidht/channeled_transport.h"
-#include "jamidht/collaborative_editing.h"
 #include "conversation_channel_handler.h"
 #include "sync_channel_handler.h"
-#include "ydoc_channel_handler.h"
 #include "message_channel_handler.h"
 #include "auth_channel_handler.h"
 #include "transfer_channel_handler.h"
@@ -2686,16 +2684,6 @@ JamiAccount::onChannelRequest(const std::shared_ptr<dht::crypto::Certificate>& c
 }
 
 void
-JamiAccount::connectYdocDevice(const DeviceId& deviceId, const std::string& documentId)
-{
-    std::shared_lock lk(connManagerMtx_);
-    auto itHandler = channelHandlers_.find(Uri::Scheme::YDOC);
-    if (itHandler == channelHandlers_.end() || !itHandler->second)
-        return;
-    itHandler->second->connect(deviceId, documentId, [](std::shared_ptr<dhtnet::ChannelSocket>, const DeviceId&) {});
-}
-
-void
 JamiAccount::onConnectionReady(const DeviceId& deviceId,
                                const std::string& name,
                                std::shared_ptr<dhtnet::ChannelSocket> channel)
@@ -3071,15 +3059,6 @@ JamiAccount::syncModule()
     return syncModule_.get();
 }
 
-std::shared_ptr<CollaborativeEditing>
-JamiAccount::collaborativeEditing()
-{
-    std::lock_guard lk(moduleMtx_);
-    if (!collaborativeEditing_)
-        collaborativeEditing_ = std::make_shared<CollaborativeEditing>(shared());
-    return collaborativeEditing_;
-}
-
 void
 JamiAccount::onTextMessage(const std::string& id,
                            const std::string& from,
@@ -3121,28 +3100,6 @@ JamiAccount::doUnregister(bool forceShutdownConnections)
     if (peerDiscovery_) {
         peerDiscovery_->stopPublish(PEER_DISCOVERY_JAMI_SERVICE);
         peerDiscovery_->stopDiscovery(PEER_DISCOVERY_JAMI_SERVICE);
-    }
-
-    // Edits made here since the last checkpoint are pending for persistence only
-    // on this device. Online receivers may have merged them into live replicas,
-    // but they do not checkpoint remote updates, so those copies are volatile.
-    // Write the pending updates out before anything is torn down. Copy the
-    // pointer under its own lock: the manager is created lazily, and a channel
-    // request or a client call can still be assigning it on another thread.
-    std::shared_ptr<CollaborativeEditing> collab;
-    {
-        std::lock_guard lk(moduleMtx_);
-        collab = collaborativeEditing_;
-    }
-    if (collab) {
-        // flush() reaches convModule() and the CRDT document lock; both would
-        // deadlock against configurationMutex_, which we hold here.
-        lock.unlock();
-        collab->flush();
-        lock.lock();
-        // Another unregistration may have completed while the lock was down.
-        if (registrationState_ >= RegistrationState::ERROR_GENERIC)
-            return;
     }
 
     JAMI_WARNING("[Account {}] Unregistering account {}", getAccountID(), fmt::ptr(this));
@@ -5411,7 +5368,6 @@ JamiAccount::initConnectionManager()
                                                                                      *connectionManager_.get());
         channelHandlers_[Uri::Scheme::GIT] = std::make_unique<ConversationChannelHandler>(shared(),
                                                                                           *connectionManager_.get());
-        channelHandlers_[Uri::Scheme::YDOC] = std::make_unique<YdocChannelHandler>(shared(), *connectionManager_.get());
         if (jami::Manager::instance().syncOnRegister) {
             channelHandlers_[Uri::Scheme::SYNC] = std::make_unique<SyncChannelHandler>(shared(),
                                                                                        *connectionManager_.get());

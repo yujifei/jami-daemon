@@ -21,17 +21,14 @@
 
 #include "account_factory.h"
 
-#include "sip/sipaccount.h"
 #include "jamidht/jamiaccount.h"
 
 namespace jami {
 
-const std::string_view AccountFactory::DEFAULT_ACCOUNT_TYPE = SIPAccount::ACCOUNT_TYPE;
+const std::string_view AccountFactory::DEFAULT_ACCOUNT_TYPE = JamiAccount::ACCOUNT_TYPE;
 
 AccountFactory::AccountFactory()
 {
-    generators_.emplace(SIPAccount::ACCOUNT_TYPE,
-                        [](const std::string& id) { return std::make_shared<SIPAccount>(id, true); });
     generators_.emplace(JamiAccount::ACCOUNT_TYPE,
                         [](const std::string& id) { return std::make_shared<JamiAccount>(id); });
 }
