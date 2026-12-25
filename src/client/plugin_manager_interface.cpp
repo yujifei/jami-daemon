@@ -96,6 +96,8 @@ resetPluginPreferencesValues(const std::string& path, const std::string& account
 {
 #ifdef ENABLE_PLUGIN
     return jami::Manager::instance().getJamiPluginManager().resetPluginPreferencesValuesMap(path, accountId);
+#else
+    return false;
 #endif
 }
 
@@ -274,6 +276,8 @@ sendWebViewAttach(const std::string& pluginId,
                                                                                                           accountId,
                                                                                                           webViewId,
                                                                                                           action);
+#else
+    return {};
 #endif
 }
 

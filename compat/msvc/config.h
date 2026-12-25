@@ -171,7 +171,7 @@ your system. */
 #define ENABLE_VIDEO /**/
 
 /* Jami Plugin support enabled */
-#define ENABLE_PLUGIN /**/
+/* Plugin loading is disabled in this client. */
 
 /* Name directory service support enabled */
 #define HAVE_RINGNS 1

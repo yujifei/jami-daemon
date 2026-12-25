@@ -16,7 +16,7 @@ set(PROJECT_LABEL "libjami")
 ################################################################################
 # Build options
 ################################################################################
-option(JAMI_PLUGIN "Build with plugin support" ON)
+set(JAMI_PLUGIN OFF)
 option(JAMI_NODEJS "Build the NODEJS binding" OFF)
 option(JAMI_JNI "Build the JNI binding" OFF)
 option(JAMI_DBUS "Build the DBUS binding" OFF)
@@ -599,7 +599,6 @@ pkg_search_module (nettle REQUIRED IMPORTED_TARGET nettle)
 pkg_search_module (opendht REQUIRED IMPORTED_TARGET opendht)
 pkg_search_module (dhtnet REQUIRED IMPORTED_TARGET dhtnet)
 pkg_search_module (git2 REQUIRED IMPORTED_TARGET libgit2)
-pkg_search_module (yrs REQUIRED IMPORTED_TARGET yrs)
 pkg_search_module (secp256k1 REQUIRED IMPORTED_TARGET libsecp256k1)
 pkg_search_module (pjproject REQUIRED IMPORTED_TARGET libpjproject)
 pkg_search_module (avformat REQUIRED IMPORTED_TARGET libavformat)
@@ -624,7 +623,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     PkgConfig::opendht
     PkgConfig::pjproject
     PkgConfig::git2
-    PkgConfig::yrs
     PkgConfig::gnutls
     PkgConfig::nettle
     PkgConfig::avformat

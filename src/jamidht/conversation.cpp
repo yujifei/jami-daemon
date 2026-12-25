@@ -19,7 +19,6 @@
 
 #include "account_const.h"
 #include "jamiaccount.h"
-#include "jamidht/collaborative_editing.h"
 #include "client/jami_signal.h"
 #include "swarm/swarm_manager.h"
 #include "conversationrepository.h"
@@ -666,30 +665,7 @@ public:
             return;
         auto convId = repository_->id();
         if (repository_->mode() == ConversationMode::DOCUMENT) {
-            // A document's commits are not messages: nothing here goes to the
-            // clients' conversation views or to the plugins. What a merge brought
-            // in -- checkpoints, attachments, a rename -- is replayed into the
-            // live CRDT session instead. Member events still feed the internal
-            // callback so the swarm's view of who to sync with stays fresh.
-            bool memberEvent = false;
-            bool contentChanged = false;
-            for (const auto& c : commits) {
-                memberEvent |= c.at(CommitKey::TYPE) == CommitType::MEMBER;
-                contentChanged |= c.at(CommitKey::TYPE) == CommitType::CHECKPOINT;
-            }
-            if (memberEvent && onMembersChanged_)
-                onMembersChanged_(repository_->memberUris("", {}));
-            // Nothing to replay for our own commits: what this device wrote came
-            // out of the live session in the first place. From another thread:
-            // announce() can run under writeMtx_ (a pull holds it) and the replay
-            // asks the module for the conversation, which takes locks of its own.
-            if (!commits.empty() && !commitFromSelf)
-                dht::ThreadPool::io().run(
-                    [w = account_, parentId = repository_->parentConversationId(), convId, contentChanged] {
-                        if (auto acc = w.lock())
-                            if (auto collab = acc->collaborativeEditing())
-                                collab->onRepositoryUpdated(parentId, convId, contentChanged);
-                    });
+            // Legacy document repositories are never presented as chat messages.
             return;
         }
         auto ok = !commits.empty();
@@ -1968,28 +1944,6 @@ Conversation::Impl::addToHistory(History& history,
     bool needToSetMessageStatus = !commitFromSelf && &history == &loadedHistory_;
 
     std::vector<std::shared_ptr<libjami::SwarmMessage>> sharedCommits;
-    // Apply the document removals of this batch before anything else in it.
-    //
-    // A removal is always newer than the announcement it retires, but the batch is
-    // walked oldest first when messages come in and newest first when older ones
-    // are paged back in. Acting in batch order would therefore recreate the
-    // repository of every deleted document each time the user scrolls up.
-    for (const auto& commit : commits) {
-        auto typeIt = commit.find(CommitKey::TYPE);
-        if (typeIt == commit.end() || typeIt->second != CommitType::COLLAB_DOC)
-            continue;
-        auto editIt = commit.find(CommitKey::EDIT);
-        if (editIt == commit.end() || editIt->second.empty())
-            continue;
-        // A removal names no document of its own: which one it retires is read from
-        // the announcement it edits, the only commit the swarm ties to its author.
-        // Otherwise a member could retire somebody else's document.
-        if (auto announcement = repository_->getCommit(editIt->second)) {
-            const auto& docId = announcement->commitMsg.uri;
-            if (!docId.empty())
-                acc->collaborativeEditing()->onDocumentRemoved(repository_->id(), docId);
-        }
-    }
     for (const auto& commit : commits) {
         auto commitId = commit.at("id");
         if (history.quickAccess.find(commitId) != history.quickAccess.end())
@@ -1998,19 +1952,8 @@ Conversation::Impl::addToHistory(History& history,
         // Nothing to show for the client, skip
         if (typeIt != commit.end() && typeIt->second == CommitType::MERGE)
             continue;
-        // A collaborative document is announced here, but its content lives in a
-        // separate repository: make sure that repository exists locally so it can
-        // be replicated. The commit itself falls through and is displayed like a
-        // shared file.
-        if (typeIt != commit.end() && typeIt->second == CommitType::COLLAB_DOC) {
-            // Removals were applied above, before any announcement of this batch.
-            auto editIt = commit.find(CommitKey::EDIT);
-            bool isRemoval = editIt != commit.end() && !editIt->second.empty();
-            if (!isRemoval) {
-                if (auto uriIt = commit.find(CommitKey::URI); uriIt != commit.end() && !uriIt->second.empty())
-                    acc->collaborativeEditing()->onDocumentAnnounced(repository_->id(), uriIt->second);
-            }
-        }
+        if (typeIt != commit.end() && typeIt->second == CommitType::COLLAB_DOC)
+            continue;
 
         auto sharedCommit = std::make_shared<libjami::SwarmMessage>();
         sharedCommit->fromMapStringString(commit);

@@ -24,7 +24,6 @@
 #include "jamidht/account_manager.h"
 #include "jamidht/commit_message.h"
 #include "jamidht/jamiaccount.h"
-#include "jamidht/collaborative_editing.h"
 #include "jamidht/presence_manager.h"
 #include "manager.h"
 #ifdef ENABLE_PLUGIN
@@ -825,13 +824,6 @@ ConversationModule::Impl::fetchNewCommits(const std::string& peer,
     const bool shouldRequestInvite = username_ != peer;
     if (!conv) {
         if (oldReq == std::nullopt && shouldRequestInvite) {
-            // A commit for a repository nothing is known about. If it names a
-            // document announced in some conversation, its announcement drives
-            // replication; it must not become a separate conversation invite.
-            if (auto acc = account_.lock()) {
-                if (acc->collaborativeEditing()->knowsDocument(conversationId))
-                    return;
-            }
             // We didn't find a conversation or a request with the given ID.
             // This suggests that someone tried to send us an invitation but
             // that we didn't receive it, so we ask for a new one.
@@ -1130,22 +1122,10 @@ ConversationModule::Impl::handlePendingConversation(const std::string& conversat
         saveMetadata();
 
         if (conversation->mode() == ConversationMode::DOCUMENT) {
-            // A document is not a conversation to the clients and is never
-            // synced to this account's other devices; what has a stake in the
-            // clone's completion is the CRDT session that asked for it, and a
-            // client waiting for the content to be on this device.
-            acc->collaborativeEditing()->onRepositoryUpdated(conversation->parentConversationId(),
-                                                             conversationId,
-                                                             !conversation->documentHistory(1).empty());
-            emitSignal<libjami::ConversationSignal::CollaborativeDocumentReplicated>(accountId_,
-                                                                                     conversation->parentConversationId(),
-                                                                                     conversationId,
-                                                                                     true);
             return;
         }
 
         linkReplacementConversation(*conversation);
-        acc->collaborativeEditing()->syncDocuments(conversationId);
         // Inform user that the conversation is ready
         emitSignal<libjami::ConversationSignal::ConversationReady>(accountId_, conversationId);
         needsSyncingCb_({});
@@ -1734,8 +1714,6 @@ ConversationModule::Impl::fixStructures(
         JAMI_ERROR("[Account {}] Remove conversation ({})", accountId_, conv);
         removeConversation(conv, true);
     }
-    for (const auto& conversation : getConversations())
-        acc->collaborativeEditing()->syncDocuments(conversation->id());
     JAMI_DEBUG("[Account {}] Conversations loaded!", accountId_);
 }
 
@@ -1854,8 +1832,6 @@ ConversationModule::Impl::bootstrap(const std::string& convId)
     }
 
     for (const auto& conversation : conversations) {
-        if (auto acc = account_.lock())
-            acc->collaborativeEditing()->syncDocuments(conversation->id());
 #ifdef LIBJAMI_TEST
         conversation->onBootstrapStatus(bootstrapCbTest_);
 #endif

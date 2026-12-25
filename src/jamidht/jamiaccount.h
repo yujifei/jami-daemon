@@ -84,7 +84,6 @@ class PresenceManager;
 namespace test {
 class Account_factoryTest;
 }
-class CollaborativeEditing;
 
 using SipConnectionKey = std::pair<std::string /* uri */, DeviceId>;
 
@@ -509,7 +508,6 @@ public:
      * Retrieve the (lazily created) collaborative editing manager, which handles
      * real-time shared text documents inside this account's conversations.
      */
-    std::shared_ptr<CollaborativeEditing> collaborativeEditing();
 
     /**
      * Check (via the cache) if we need to send our profile to a specific device
@@ -593,7 +591,6 @@ public:
      * @param deviceId      The device to dial
      * @param documentId    The document (repository) id
      */
-    void connectYdocDevice(const DeviceId& deviceId, const std::string& documentId);
 
     dhtnet::tls::CertificateStore& certStore() const { return *certStore_; }
 
@@ -1044,7 +1041,6 @@ private:
     std::unique_ptr<ConversationModule> convModule_;
     std::mutex moduleMtx_;
     std::unique_ptr<SyncModule> syncModule_;
-    std::shared_ptr<CollaborativeEditing> collaborativeEditing_;
 
     std::mutex rdvMtx_;
 
