@@ -24,6 +24,9 @@
 #include "jamidht/account_manager.h"
 #include "jamidht/commit_message.h"
 #include "jamidht/jamiaccount.h"
+#ifdef LANQIAO_INVITE_ONLY
+#include "lanqiao_access.h"
+#endif
 #include "jamidht/presence_manager.h"
 #include "manager.h"
 #include "jami/media_const.h"
@@ -242,6 +245,20 @@ struct SyncedConversation
 };
 
 namespace {
+bool
+canWriteDirect(Conversation& chat, const std::string& local, const std::string& self)
+{
+#ifdef LANQIAO_INVITE_ONLY
+    if (chat.mode() == ConversationMode::ONE_TO_ONE) {
+        auto members = chat.getInitialMembers();
+        if (members.size() == 1) return members.front() == self;
+        if (members.size() != 2 || (members[0] != self && members[1] != self)) return false;
+        return lq::direct(local, self, members[0] == self ? members[1] : members[0], chat.id());
+    }
+#endif
+    return true;
+}
+
 bool
 personalThread(Conversation& chat, const std::string& self)
 {
@@ -788,6 +805,13 @@ ConversationModule::Impl::fetchNewCommits(const std::string& peer,
                                           const std::string& commitId)
 {
     auto conv = getConversation(conversationId);
+#ifdef LANQIAO_INVITE_ONLY
+    if (conv && peer != username_) {
+        std::lock_guard lk(conv->mtx);
+        if (conv->info.mode == ConversationMode::ONE_TO_ONE
+            && !lq::direct(accountId_, username_, peer, conversationId)) return;
+    }
+#endif
     {
         std::unique_lock<std::mutex> lkSynced;
         if (conv)
@@ -1085,6 +1109,19 @@ ConversationModule::Impl::handlePendingConversation(const std::string& conversat
             erasePending();
             return;
         }
+#ifdef LANQIAO_INVITE_ONLY
+        if (conv->info.mode == ConversationMode::ONE_TO_ONE) {
+            const auto members = conversation->getInitialMembers();
+            if (conversation->mode() != ConversationMode::ONE_TO_ONE
+                || std::find(members.begin(), members.end(), username_) == members.end()
+                || std::any_of(conv->info.members.begin(), conv->info.members.end(), [&](const auto& uri) {
+                       return std::find(members.begin(), members.end(), uri) == members.end();
+                   })) {
+                erasePending();
+                return;
+            }
+        }
+#endif
         if (conv->info.mode != conversation->mode()) {
             JAMI_ERROR(
                 "[Account {}] [Conversation {}] Cloned conversation mode is {}, but {} was expected from invite.",
@@ -1664,6 +1701,10 @@ ConversationModule::Impl::createCommit(
 {
     if (auto conv = getConversation(conversationId)) {
         std::lock_guard lk(conv->mtx);
+        if (!conv->conversation || !canWriteDirect(*conv->conversation, accountId_, username_)) {
+            if (cb) cb(false, {});
+            return;
+        }
         if (conv->conversation)
             conv->conversation->createCommit(std::move(message),
                                              std::move(onCommit),
@@ -1694,6 +1735,7 @@ ConversationModule::Impl::editMessage(const std::string& conversationId,
     std::string type, fileId;
     if (auto conv = getConversation(conversationId)) {
         std::lock_guard lk(conv->mtx);
+        if (!conv->conversation || !canWriteDirect(*conv->conversation, accountId_, username_)) return;
         if (conv->conversation) {
             auto commit = conv->conversation->getCommit(editedId);
             if (commit != std::nullopt) {
@@ -2474,11 +2516,23 @@ std::vector<std::map<std::string, std::string>>
 ConversationModule::getConversationRequests() const
 {
     std::vector<std::map<std::string, std::string>> requests;
+#ifdef LANQIAO_INVITE_ONLY
+    {
+        std::lock_guard guard(lq::rosterMutex);
+        auto it = lq::roster.find(pimpl_->accountId_);
+        if (it != lq::roster.end() && it->second.until > lq::Clock::now())
+            for (const auto& [peer, r] : it->second.friends.peers)
+                if (r.state == "incoming") requests.emplace_back(lq::invitation(peer, r));
+    }
+#endif
     std::lock_guard lk(pimpl_->conversationsRequestsMtx_);
     requests.reserve(pimpl_->conversationsRequests_.size());
     for (const auto& [id, request] : pimpl_->conversationsRequests_) {
         if (request.declined != TimePoint {})
             continue; // Do not add declined requests
+#ifdef LANQIAO_INVITE_ONLY
+        if (request.isOneToOne()) continue;
+#endif
         requests.emplace_back(request.toMap());
     }
     return requests;
@@ -2491,6 +2545,9 @@ ConversationModule::onTrustRequest(const std::string& uri,
                                    TimePoint received,
                                    TimePoint invited)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    return;
+#endif
     if (!ConversationRepository::isValidConversationId(conversationId)) {
         JAMI_WARNING("[Account {}] Ignoring trust request from {} with invalid conversation id '{}'",
                      pimpl_->accountId_,
@@ -2546,6 +2603,9 @@ ConversationModule::onConversationRequest(const std::string& from, const Json::V
         return;
     }
     auto isOneToOne = req.isOneToOne();
+#ifdef LANQIAO_INVITE_ONLY
+    if (isOneToOne) return;
+#endif
     std::unique_lock lk(pimpl_->conversationsRequestsMtx_);
     JAMI_DEBUG("[Account {}] Receive a new conversation request for conversation {} from {}",
                pimpl_->accountId_,
@@ -2648,6 +2708,10 @@ ConversationModule::onNeedConversationRequest(const std::string& from, const std
 void
 ConversationModule::acceptConversationRequest(const std::string& conversationId, const std::string& deviceId)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (deviceId.empty())
+        if (auto acc = pimpl_->account_.lock(); acc && acc->answerFriend(conversationId, true)) return;
+#endif
     // For all conversation members, try to open a git channel with this conversation ID
     std::unique_lock lkCr(pimpl_->conversationsRequestsMtx_);
     auto request = pimpl_->getRequest(conversationId);
@@ -2666,6 +2730,9 @@ ConversationModule::acceptConversationRequest(const std::string& conversationId,
                      deviceId);
         return;
     }
+#ifdef LANQIAO_INVITE_ONLY
+    if (request->isOneToOne()) return;
+#endif
     if (request->mode() != ConversationMode::FEED)
         pimpl_->rmConversationRequest(conversationId);
     lkCr.unlock();
@@ -2692,11 +2759,16 @@ std::string
 ConversationModule::startConversation(ConversationMode mode,
                                       const dht::InfoHash& otherMember,
                                       const std::map<std::string, std::string>& feedProfile,
-                                      bool inviteAllContacts)
+                                      bool inviteAllContacts,
+                                      std::function<bool(const std::string&)> publish)
 {
     auto acc = pimpl_->account_.lock();
     if (!acc)
         return {};
+#ifdef LANQIAO_INVITE_ONLY
+    if (mode == ConversationMode::ONE_TO_ONE && otherMember.toString() != pimpl_->username_ && !publish)
+        return {};
+#endif
     // Create the conversation object
     std::shared_ptr<Conversation> conversation;
     try {
@@ -2704,6 +2776,11 @@ ConversationModule::startConversation(ConversationMode mode,
         if (mode == ConversationMode::FEED && !feedProfile.empty())
             conversation->updateInfos(feedProfile);
         auto conversationId = conversation->id();
+        if (publish && !publish(conversationId)) {
+            // A concurrent approval may have won, or the response may have been lost.
+            // Never erase a possibly accepted repository. It is not announced here.
+            return {};
+        }
         conversation->onMessageStatusChanged([this, conversationId](const auto& status) {
             auto msg = std::make_shared<SyncMsg>();
             msg->ms = {{conversationId, status}};
@@ -2745,6 +2822,7 @@ ConversationModule::startConversation(ConversationMode mode,
     conv->conversation = conversation;
     const bool added = pimpl_->addConvInfo(conv->info);
     lk.unlock();
+    if (publish) pimpl_->accountManager_->addContact(otherMember, true, convId);
 
     if (added)
         pimpl_->notifyConversationAdded(convId);
@@ -3000,6 +3078,35 @@ ConversationModule::clearCache(const std::string& conversationId)
             conv->conversation->clearCache();
         }
     }
+}
+
+bool
+ConversationModule::canPost(const std::string& id)
+{
+    auto chat = getConversation(id);
+    return chat && canWriteDirect(*chat, pimpl_->accountId_, pimpl_->username_);
+}
+
+void
+ConversationModule::syncFriend(const std::string& peer, const std::string& id)
+{
+    if (!ConversationRepository::isValidConversationId(id)) return;
+    if (auto current = pimpl_->getConversation(id)) {
+        std::lock_guard lk(current->mtx);
+        if (current->conversation || current->pending || current->info.isRemoved()) return;
+    }
+    ConversationRequest req;
+    req.from = peer;
+    req.received = nowMs();
+    req.conversationId = id;
+    req.metadatas = {{"mode", "0"}, {"syncing", "true"},
+                     {"created", std::to_string(toSecondsSinceEpoch(req.received))}};
+    {
+        std::lock_guard lk(pimpl_->conversationsRequestsMtx_);
+        pimpl_->conversationsRequests_.erase(id);
+        pimpl_->syncingMetadatas_[id] = req.metadatas;
+    }
+    pimpl_->cloneConversationFrom(req);
 }
 
 bool
@@ -3378,6 +3485,9 @@ ConversationModule::onSyncData(const SyncMsg& msg, const std::string& peerId, co
     }
 
     for (const auto& [convId, req] : msg.cr) {
+#ifdef LANQIAO_INVITE_ONLY
+        if (req.isOneToOne()) continue;
+#endif
         if (!ConversationRepository::isValidConversationId(convId)) {
             JAMI_WARNING("[Account {}] [device {}] Ignoring synced request with invalid conversation id '{}'",
                          pimpl_->accountId_,
@@ -3697,6 +3807,15 @@ ConversationModule::updateConversationInfos(const std::string& conversationId,
 std::map<std::string, std::string>
 ConversationModule::conversationInfos(const std::string& conversationId) const
 {
+#ifdef LANQIAO_INVITE_ONLY
+    {
+        std::lock_guard guard(lq::rosterMutex);
+        auto it = lq::roster.find(pimpl_->accountId_);
+        if (it != lq::roster.end())
+            for (const auto& [peer, r] : it->second.friends.peers)
+                if (r.request == conversationId && r.state == "incoming") return lq::invitation(peer, r);
+    }
+#endif
     std::unique_lock lkRequests(pimpl_->conversationsRequestsMtx_);
     auto itReq = pimpl_->conversationsRequests_.find(conversationId);
     if (itReq != pimpl_->conversationsRequests_.end())
@@ -3854,6 +3973,11 @@ ConversationModule::isPeerAuthorized(const std::string& convId,
         return false;
     if (auto conv = pimpl_->getConversation(convId)) {
         std::lock_guard lk(conv->mtx);
+#ifdef LANQIAO_INVITE_ONLY
+        if (uri != pimpl_->username_ && conv->info.mode == ConversationMode::ONE_TO_ONE
+            && !lq::direct(pimpl_->accountId_, pimpl_->username_, uri, convId))
+            return false;
+#endif
         if (conv->conversation)
             return conv->conversation->isPeerAuthorized(uri, deviceId, includeInvited);
         if (!includeInvited)
@@ -4288,6 +4412,7 @@ ConversationModule::call(const std::string& url,
         return {};
     }
 
+    if (!canWriteDirect(*conv->conversation, pimpl_->accountId_, pimpl_->username_)) return {};
     // Check if we want to join a specific conference
     // So, if confId is specified or if there is some activeCalls
     // or if we are the default host.

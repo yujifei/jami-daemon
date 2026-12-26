@@ -220,7 +220,8 @@ public:
     std::string startConversation(ConversationMode mode = ConversationMode::INVITES_ONLY,
                                   const dht::InfoHash& otherMember = {},
                                   const std::map<std::string, std::string>& feedProfile = {},
-                                  bool inviteAllContacts = false);
+                                  bool inviteAllContacts = false,
+                                  std::function<bool(const std::string&)> publish = {});
     void inviteNewContactToFeeds(const std::string& uri);
 
     /**
@@ -605,6 +606,8 @@ public:
     // Resolve an existing message in another verified personal thread only.
     std::string personalSource(const std::string& id, const std::string& messageId);
     bool hasPersonalThread() const;
+    bool canPost(const std::string& id);
+    void syncFriend(const std::string& peer, const std::string& id);
     /**
      * Return current git socket used for a conversation
      * @param deviceId          Related device

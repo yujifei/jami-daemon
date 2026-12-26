@@ -269,6 +269,15 @@ public:
     bool findCertificate(const dht::PkId& h,
                          std::function<void(const std::shared_ptr<dht::crypto::Certificate>&)>&& cb = {});
 
+#ifdef LANQIAO_INVITE_ONLY
+    void changeFriend(std::string peer, std::string op, std::string request = {});
+    bool answerFriend(const std::string& request, bool accept);
+    void syncFriends();
+    std::mutex friendSyncMutex_;
+    std::map<std::string, std::string> incomingFriends_;
+    std::map<std::string, std::string> friendErrors_;
+    std::mutex friendStatusMutex_;
+#endif
     /* contact requests */
     std::vector<std::map<std::string, std::string>> getTrustRequests() const;
     // Note: includeConversation used for compatibility test. Do not change

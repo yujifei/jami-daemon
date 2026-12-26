@@ -689,14 +689,35 @@ void
 removeContact(const std::string& accountId, const std::string& uri, bool ban)
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId))
+    {
+#ifdef LANQIAO_INVITE_ONLY
+        auto r = jami::lq::relation(accountId, uri);
+        if (!r.request.empty()) acc->changeFriend(uri, "remove", r.request);
+#endif
         return acc->removeContact(uri, ban);
+    }
 }
 
 std::map<std::string, std::string>
 getContactDetails(const std::string& accountId, const std::string& uri)
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId))
+    {
+#ifdef LANQIAO_INVITE_ONLY
+        auto r = jami::lq::relation(accountId, uri);
+        std::map<std::string, std::string> details;
+        if (acc->getContactInfo(uri)) details = acc->getContactDetails(uri);
+        details["friendState"] = uri == acc->getUsername() ? "accepted" : r.state;
+        details["friendConversation"] = r.conversation;
+        details["friendRequest"] = r.request;
+        std::lock_guard guard(acc->friendStatusMutex_);
+        auto status = acc->friendErrors_.find(uri);
+        if (status != acc->friendErrors_.end()) details["friendAction"] = status->second;
+        return details;
+#else
         return acc->getContactDetails(uri);
+#endif
+    }
     return {};
 }
 
@@ -721,7 +742,13 @@ std::vector<std::map<std::string, std::string>>
 getTrustRequests(const std::string& accountId)
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId))
+    {
+#ifdef LANQIAO_INVITE_ONLY
+        return {};
+#else
         return acc->getTrustRequests();
+#endif
+    }
     return {};
 }
 
@@ -729,7 +756,14 @@ bool
 acceptTrustRequest(const std::string& accountId, const std::string& from)
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId))
+    {
+#ifdef LANQIAO_INVITE_ONLY
+        auto r = jami::lq::relation(accountId, from);
+        return r.state == "incoming" && acc->answerFriend(r.request, true);
+#else
         return acc->acceptTrustRequest(from);
+#endif
+    }
     return false;
 }
 
@@ -737,7 +771,14 @@ bool
 discardTrustRequest(const std::string& accountId, const std::string& from)
 {
     if (auto acc = jami::Manager::instance().getAccount<jami::JamiAccount>(accountId))
+    {
+#ifdef LANQIAO_INVITE_ONLY
+        auto r = jami::lq::relation(accountId, from);
+        return r.state == "incoming" && acc->answerFriend(r.request, false);
+#else
         return acc->discardTrustRequest(from);
+#endif
+    }
     return false;
 }
 
