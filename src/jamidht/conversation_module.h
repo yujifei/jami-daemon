@@ -215,7 +215,8 @@ public:
      * @return conversation's id
      */
     std::string startConversation(ConversationMode mode = ConversationMode::INVITES_ONLY,
-                                  const dht::InfoHash& otherMember = {});
+                                  const dht::InfoHash& otherMember = {},
+                                  std::function<bool(const std::string&)> publish = {});
 
     /**
      * Create a collaborative document: a swarm repository of its own (mode
@@ -599,6 +600,8 @@ public:
     // Resolve an existing message in another verified personal thread only.
     std::string personalSource(const std::string& id, const std::string& messageId);
     bool hasPersonalThread() const;
+    bool canPost(const std::string& id);
+    void syncFriend(const std::string& peer, const std::string& id);
     /**
      * Return current git socket used for a conversation
      * @param deviceId          Related device

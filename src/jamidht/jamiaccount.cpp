@@ -706,6 +706,12 @@ JamiAccount::startOutgoingCall(const std::shared_ptr<SIPCall>& call, const std::
         return;
     }
 
+#ifdef LANQIAO_INVITE_ONLY
+    if (!lq::direct(getAccountID(), getUsername(), toUri)) {
+        call->onFailure(PJSIP_SC_FORBIDDEN);
+        return;
+    }
+#endif
     // TODO: for now, we automatically trust all explicitly called peers
     setCertificateStatus(toUri, dhtnet::tls::TrustStore::PermissionStatus::ALLOWED);
 
@@ -1808,6 +1814,123 @@ JamiAccount::forEachPendingCall(const DeviceId& deviceId, const std::function<vo
 }
 
 #ifdef LANQIAO_INVITE_ONLY
+bool
+JamiAccount::answerFriend(const std::string& request, bool accept)
+{
+    std::string peer;
+    {
+        std::lock_guard guard(lq::rosterMutex);
+        auto it = lq::roster.find(getAccountID());
+        if (it == lq::roster.end()) return false;
+        for (const auto& [uri, r] : it->second.friends.peers)
+            if (r.state == "incoming" && r.request == request) peer = uri;
+    }
+    if (peer.empty()) return false;
+    changeFriend(peer, accept ? "accept" : "decline", request);
+    return true;
+}
+
+void
+JamiAccount::changeFriend(std::string peer, std::string op, std::string request)
+{
+    if (peer == getUsername() || !ConversationRepository::isValidConversationId(peer)) return;
+    std::lock_guard lock(configurationMutex_);
+    if (!id_.first || !accountManager_ || !isUsable()) return;
+    {
+        std::lock_guard guard(friendStatusMutex_);
+        if (friendErrors_[peer] == "sending") return;
+        friendErrors_[peer] = "sending";
+    }
+    dht::ThreadPool::io().run([w = weak(), peer, op, request, key = id_.first, receipt = config().receipt,
+                               sig = config().receiptSignature, epoch = membershipEpoch_] {
+        auto self = w.lock();
+        if (!self) return;
+        auto local = self->getAccountID();
+        bool ok = false;
+        auto submit = [&](const std::string& id) {
+            auto response = lq::deviceRequest(*key, receipt, sig, false, op, peer, request, id);
+            if (!id.empty() && !response["friends"].isArray())
+                response = lq::deviceRequest(*key, receipt, sig, false, op, peer, request, id);
+            if (!response["friends"].isArray()) return false;
+            auto next = lq::parseFriends(response);
+            std::lock_guard lock(self->configurationMutex_);
+            if (self->membershipEpoch_ != epoch || !self->isUsable()) return false;
+            std::lock_guard guard(lq::rosterMutex);
+            auto it = lq::roster.find(local);
+            if (it == lq::roster.end()) return false;
+            auto& lease = it->second;
+            if (next.revision >= lease.friends.revision) {
+                lease.friends = std::move(next);
+                lease.checked = lq::Clock::now();
+            }
+            ok = true;
+            return id.empty() || (lease.friends.peers.count(peer)
+                                   && lease.friends.peers.at(peer).conversation == id);
+        };
+        try {
+            if (op == "accept") {
+                // No contacts, callbacks or device sync until the directory picks the winner.
+                std::unique_lock sync(self->friendSyncMutex_);
+                auto current = lq::relation(local, peer);
+                if (current.state == "incoming" && current.request == request) {
+                    if (auto* cm = self->convModule(true))
+                        cm->startConversation(ConversationMode::ONE_TO_ONE, dht::InfoHash(peer), submit);
+                }
+            } else {
+                submit({});
+            }
+        } catch (...) {}
+        {
+            std::lock_guard guard(self->friendStatusMutex_);
+            if (ok) self->friendErrors_.erase(peer);
+            else self->friendErrors_[peer] = "error";
+        }
+        self->syncFriends();
+    });
+}
+
+void
+JamiAccount::syncFriends()
+{
+    std::lock_guard sync(friendSyncMutex_);
+    lq::FriendList list;
+    const auto local = getAccountID();
+    auto* cm = convModule(true);
+    auto am = accountManager();
+    if (!cm || !am || !am->getInfo()) return;
+    {
+        std::lock_guard guard(lq::rosterMutex);
+        auto it = lq::roster.find(local);
+        if (it == lq::roster.end() || it->second.until <= lq::Clock::now()) return;
+        list = it->second.friends;
+    }
+    std::map<std::string, std::string> pending;
+    for (const auto& [peer, r] : list.peers) {
+        auto contact = am->getContactInfo(peer);
+        if (contact && contact->isBanned()) continue;
+        if (r.state == "incoming") {
+            pending.emplace(r.request, peer);
+            if (!incomingFriends_.count(r.request)) {
+                auto meta = lq::invitation(peer, r);
+                emitSignal<libjami::ConversationSignal::ConversationRequestReceived>(local, r.request, meta);
+            }
+        } else if (r.state == "accepted") {
+            {
+                std::lock_guard guard(friendStatusMutex_);
+                if (auto it = friendErrors_.find(peer); it != friendErrors_.end() && it->second == "sending") continue;
+            }
+            if (!contact || !contact->isActive() || !contact->confirmed || contact->conversationId != r.conversation)
+                am->addContact(dht::InfoHash(peer), true, r.conversation);
+            cm->syncFriend(peer, r.conversation);
+        }
+    }
+    for (const auto& [id, peer] : incomingFriends_)
+        if (!pending.count(id))
+            emitSignal<libjami::ConversationSignal::ConversationRequestDeclined>(local, id);
+    incomingFriends_ = std::move(pending);
+}
+
+
 void
 JamiAccount::refreshMembership(bool starting, uint64_t epoch)
 {
@@ -1833,6 +1956,8 @@ JamiAccount::refreshMembership(bool starting, uint64_t epoch)
                 if (valid) {
                     for (const auto& member : prev.members)
                         if (!access.members.count(member)) lostPeer=true;
+                    if (prev.friends.revision > access.friends.revision)
+                        access.friends = prev.friends;
                     prev=access;
                 }
                 expired = prev.until <= lq::Clock::now();
@@ -1863,9 +1988,13 @@ JamiAccount::refreshMembership(bool starting, uint64_t epoch)
                     self->doRegister_();
                 }
             }
+            if (valid && !starting)
+                dht::ThreadPool::io().run([w] {
+                    if (auto account = w.lock()) account->syncFriends();
+                });
             auto timer=std::make_shared<asio::steady_timer>(*Manager::instance().ioContext());
             self->membershipTimer_=timer;
-            timer->expires_after(std::chrono::seconds(valid ? 60 : 20));
+            timer->expires_after(std::chrono::seconds(valid ? 10 : 15));
             timer->async_wait([w,epoch,again=starting && !valid](const std::error_code& ec){
                 if (ec) return;
                 if (auto acc=w.lock()) {
@@ -2014,6 +2143,7 @@ JamiAccount::onTrackedBuddyOnline(const std::string& contactId)
                                                                   "");
     }
 
+#ifndef LANQIAO_INVITE_ONLY
     if (auto details = getContactInfo(contactId)) {
         if (!details->confirmed) {
             auto convId = convModule()->getOneToOneConversation(contactId);
@@ -2068,6 +2198,7 @@ JamiAccount::onTrackedBuddyOnline(const std::string& contactId)
             }
         }
     }
+#endif
 }
 
 void
@@ -2457,6 +2588,9 @@ JamiAccount::onAccountDeviceAnnounced()
         dht::ThreadPool::io().run([w = weak()] {
             if (auto shared = w.lock())
                 shared->convModule()->bootstrap();
+#ifdef LANQIAO_INVITE_ONLY
+            if (auto account = w.lock()) account->syncFriends();
+#endif
         });
         emitSignal<libjami::ConfigurationSignal::VolatileDetailsChanged>(accountID_, getVolatileAccountDetails());
     }
@@ -2584,6 +2718,9 @@ bool
 JamiAccount::onChannelRequest(const std::shared_ptr<dht::crypto::Certificate>& cert, const std::string& name)
 {
 #ifdef LANQIAO_INVITE_ONLY
+    if (name == "sip" && (!cert || !cert->issuer
+        || !lq::direct(getAccountID(), getUsername(), cert->issuer->getId().toString())))
+        return false;
     if (!cert || !cert->issuer || !lq::allowed(getAccountID(),cert->issuer->getId().toString()))
         return false;
 #endif
@@ -2993,6 +3130,9 @@ JamiAccount::onTextMessage(const std::string& id,
 {
     try {
         const std::string fromUri {parseJamiUri(from)};
+#ifdef LANQIAO_INVITE_ONLY
+        if (payloads.count("text/plain") && !lq::direct(getAccountID(), getUsername(), fromUri)) return;
+#endif
         SIPAccountBase::onTextMessage(id, fromUri, peerCert, payloads);
     } catch (...) {
     }
@@ -3573,6 +3713,16 @@ void
 JamiAccount::addContact(const std::string& uri, bool confirmed)
 {
 #ifdef LANQIAO_INVITE_ONLY
+    if (uri != getUsername()) {
+        auto existing = getContactInfo(uri);
+        if (existing && existing->isBanned()) {
+            std::lock_guard lock(configurationMutex_);
+            if (accountManager_) accountManager_->addContact(dht::InfoHash(uri), false, {});
+        } else if (!confirmed) {
+            changeFriend(uri, "request");
+        }
+        return;
+    }
     if (!lq::allowed(getAccountID(),uri)) return;
 #endif
     dht::InfoHash h(uri);
@@ -3894,6 +4044,9 @@ JamiAccount::discardTrustRequest(const std::string& from)
 void
 JamiAccount::declineConversationRequest(const std::string& conversationId)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (answerFriend(conversationId, false)) return;
+#endif
     auto peerId = convModule()->peerFromConversationRequest(conversationId);
     convModule()->declineConversationRequest(conversationId);
     if (!peerId.empty()) {
@@ -3924,6 +4077,10 @@ JamiAccount::sendTrustRequest(const std::string& to, const std::vector<uint8_t>&
         return;
     }
 
+#ifdef LANQIAO_INVITE_ONLY
+    changeFriend(to, "request");
+    return;
+#endif
     // The invite timestamp is now a native field on the trust request itself (see
     // jami::TrustRequestMsg), no need to stamp it into the vCard payload anymore.
     auto invited = nowMs();
@@ -4023,6 +4180,9 @@ JamiAccount::sendMessage(const std::string& to,
             messageEngine_.onMessageSent(to, token, false, deviceId);
         return;
     }
+#ifdef LANQIAO_INVITE_ONLY
+    if (payloads.count("text/plain") && !lq::direct(getAccountID(), getUsername(), toUri)) return;
+#endif
     if (payloads.size() != 1) {
         JAMI_ERROR("Multi-part im is not supported");
         if (!onlyConnected)
@@ -5035,6 +5195,9 @@ JamiAccount::sendFile(const std::string& conversationId,
                       const std::string& name,
                       const std::string& replyTo)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    if (!convModule() || !convModule()->canPost(conversationId)) return;
+#endif
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) {
         JAMI_ERROR("Invalid filename '{}'", path);

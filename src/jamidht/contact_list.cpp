@@ -15,6 +15,9 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "contact_list.h"
+#if __has_include("lanqiao_directory.h")
+#include "lanqiao_directory.h"
+#endif
 #include "logger.h"
 #include "jamiaccount.h"
 #include "fileutils.h"
@@ -329,6 +332,10 @@ ContactList::onTrustRequest(const dht::InfoHash& peer_account,
                             std::vector<uint8_t>&& payload,
                             TimePoint invited)
 {
+#ifdef LANQIAO_INVITE_ONLY
+    // Device sync and legacy DHT invitations cannot authorize a direct conversation.
+    return false;
+#endif
     bool accept = false;
     // Check existing contact
     std::unique_lock lk(mutex_);
